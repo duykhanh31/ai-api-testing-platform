@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kiến trúc API TestBench</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --primary: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --emerald: #047857;
+      --emerald-soft: #ecfdf5;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --indigo: #4338ca;
+      --indigo-soft: #eef2ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+      font-size: 14px;
+    }
+    .container { max-width: 1140px; margin: 0 auto; padding: 28px 24px 56px; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #312e81 100%);
+      color: #ffffff; padding: 28px 32px; border-radius: 16px; margin-bottom: 24px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
+    }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .pill {
+      display: inline-block; padding: 4px 10px; border-radius: 999px;
+      font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+      background: rgba(255, 255, 255, 0.16); color: #e0f2fe;
+    }
+    .topbar h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; }
+    .topbar p { margin: 0; color: #cbd5e1; font-size: 14px; }
+    .btn-print {
+      background: #ffffff; color: #0f172a; border: none; padding: 10px 16px;
+      border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; white-space: nowrap;
+    }
+    .section {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 22px 24px; margin-bottom: 20px;
+    }
+    .section h2 {
+      margin: 0 0 14px; font-size: 18px; color: #0f172a; display: flex; align-items: center; gap: 8px;
+      border-bottom: 2px solid #f1f5f9; padding-bottom: 10px;
+    }
+    .num {
+      display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+      border-radius: 7px; background: var(--primary); color: #fff; font-size: 13px; font-weight: 700;
+    }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    @media (max-width: 840px) {
+      .grid-3, .grid-4 { grid-template-columns: 1fr; }
+      .topbar { flex-direction: column; }
+    }
+    .stage-card { border-radius: 12px; padding: 15px; border: 1.5px solid var(--border); }
+    .s1 { background: var(--primary-soft); border-color: #93c5fd; }
+    .s2 { background: var(--emerald-soft); border-color: #6ee7b7; }
+    .s3 { background: var(--indigo-soft); border-color: #a5b4fc; }
+    .s4 { background: var(--amber-soft); border-color: #fcd34d; }
+    .stage-tag { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 6px; }
+    .s1 .stage-tag { color: var(--primary); }
+    .s2 .stage-tag { color: var(--emerald); }
+    .s3 .stage-tag { color: var(--indigo); }
+    .s4 .stage-tag { color: var(--amber); }
+    .stage-card h4 { margin: 0 0 6px; font-size: 14px; }
+    .stage-card p { margin: 0; font-size: 12.5px; color: #334155; }
+    .box-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 13px; }
+    .box-card h4 { margin: 0 0 5px; font-size: 13.5px; }
+    .box-card p { margin: 0; font-size: 12.5px; color: var(--muted); }
+    code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-family: Consolas, monospace; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid var(--border); padding: 9px 11px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 700; }
+    .callout {
+      background: var(--primary-soft); border-left: 4px solid var(--primary);
+      padding: 12px 16px; border-radius: 8px; font-size: 13px; margin-top: 14px;
+    }
+    @media print {
+      body { background: #fff; font-size: 12px; }
+      .btn-print { display: none; }
+      .section { break-inside: avoid; }
+      .topbar { background: #1e3a8a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div>
+        <h1>Kiến trúc API TestBench</h1>
+        <p>Ứng dụng web để sinh kiểm thử API, lưu bằng chứng Playwright và xác minh hồi quy khi hợp đồng thay đổi.</p>
+      </div>
+      <button class="btn-print" onclick="window.print()">In / Lưu PDF</button>
+    </header>
+
+    <section class="section">
+      <h2><span class="num">1</span> Luồng làm việc trong ứng dụng</h2>
+      <div class="grid-4">
+        <div class="stage-card s1">
+          <div class="stage-tag">Khám phá API và Bộ test</div>
+          <h4>Sinh test từ đặc tả</h4>
+          <p>Kết hợp Ma trận Schema-Rule xác định + <strong>AI Pool miễn phí</strong> (<code>gemini-3.5-flash-lite</code> &rarr; <code>3.1-flash-lite</code> &rarr; <code>4-hydrogen</code>, Multi-Key Rotation, Cache <code>SHA-256</code> 0-token &amp; Ollama/Groq).</p>
+        </div>
+        <div class="stage-card s2">
+          <div class="stage-tag">Bộ test</div>
+          <h4>Kiểm định dữ liệu và phụ thuộc</h4>
+          <p>Kiểm tra tĩnh trước khi chạy: khớp Method/Path, chặn AI bịa status code, kiểm chứng Request bằng <code>Ajv</code>, kiểm tra chuỗi biến <code>{{var}}</code> DAG, tự gắn <code>JSON_SCHEMA</code> và khóa vòng đời <code>APPROVED</code>.</p>
+        </div>
+        <div class="stage-card s3">
+          <div class="stage-tag">Kết quả chạy</div>
+          <h4>Thực thi bằng Playwright</h4>
+          <p>Biên dịch sang <code>*.api.spec.ts</code> dùng Playwright <code>APIRequestContext</code>, <code>test.step</code>, <code>expect</code> và <code>Ajv</code>. Mở trực tiếp <strong>Playwright HTML Report</strong>, xuất <strong>Playwright (.zip)</strong> CI/CD &amp; <strong>Excel 3 Sheet</strong>.</p>
+        </div>
+        <div class="stage-card s4">
+          <div class="stage-tag">Thay đổi &amp; hồi quy</div>
+          <h4>Phân tích và kiểm chứng hồi quy</h4>
+          <p>So sánh đặc tả đến từng trường, truy vết test chịu tác động trực tiếp hoặc qua bước chuẩn bị, dọn dẹp. Khóa dự báo, chạy bộ test gốc, xem và duyệt đề xuất cập nhật rồi chạy lại.</p>
+        </div>
+      </div>
+      <div class="callout">
+        <strong>Đối chiếu hồi quy.</strong> Ba lượt dùng chung mã test gồm mốc tham chiếu, bộ test gốc chạy trên máy chủ mới và bộ test sau cập nhật. Precision, Recall và F1 dựa trên các ca đủ bằng chứng.
+      </div>
+      <p><strong>Báo cáo Excel.</strong> Cột <em>Test Data</em> ghi giá trị như <code>orderId = invalid-uuid-format</code>. Cột <em>Test Steps</em> ghi method và đường dẫn HTTP đầy đủ.</p>
+    </section>
+
+    <section class="section">
+      <h2><span class="num">2</span> Hạ Tầng Công Nghệ &amp; Lưu Trữ (Monorepo 3 Lớp)</h2>
+      <div class="grid-3">
+        <div class="box-card" style="border-left: 4px solid #1d4ed8;">
+          <h4>Frontend Web UI (Port 5173)</h4>
+          <p><strong>React 19 + TypeScript + Vite + Tailwind</strong>. Giao diện tiếng Việt và Anh gồm Khám phá API, Bộ test, Kết quả chạy và Thay đổi &amp; hồi quy.</p>
+        </div>
+        <div class="box-card" style="border-left: 4px solid #4338ca;">
+          <h4>Backend &amp; Playwright Engine (Port 3001)</h4>
+          <p><strong>Node.js 24 + Express 5 + @playwright/test + Ajv</strong>. Chạy <code>APIRequestContext</code> không cần tải Chromium; lưu trữ báo cáo Playwright HTML, biên dịch gói CI/CD GitHub Actions <code>.zip</code> và xuất Excel 3 Sheet.</p>
+        </div>
+        <div class="box-card" style="border-left: 4px solid #047857;">
+          <h4>SQLite 9 bảng (<code>data/platform.sqlite</code>)</h4>
+          <p>Dùng <code>node:sqlite</code> tích hợp sẵn: <code>specs</code>, <code>prerequisite_recipes</code>, <code>test_cases</code> (lifecycle + Ajv validation), <code>test_runs</code> (Playwright report path), <code>test_results</code>, <code>baselines</code>, <code>ai_generation_cache</code>, <code>impact_forecasts</code> và <code>regression_comparisons</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2><span class="num">3</span> Phân công theo mô-đun và bằng chứng bàn giao</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Ticket</th>
+            <th>Sub-task trên Studio</th>
+            <th>Thành viên</th>
+            <th>Module phụ trách</th>
+            <th>Bằng chứng nghiệm thu</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>ST-01</strong></td>
+            <td>Spec Importer &amp; Candidate Graph Extractor</td>
+            <td><strong>Nguyễn Tấn Phát</strong></td>
+            <td><code>openapiParser.ts</code></td>
+            <td>Nhập đặc tả Mini Shop, Swagger 2.0 và OpenAPI 3.x.</td>
+          </tr>
+          <tr>
+            <td><strong>ST-02</strong></td>
+            <td>Zero-Cost AI Pool, Recipes &amp; Stage 2 Ajv Validator</td>
+            <td><strong>Thôi Đại Phát</strong></td>
+            <td><code>testGenerator.ts</code>, <code>contractValidator.ts</code></td>
+            <td>Bộ test gắn nhãn <code>VALIDATED</code> / <code>APPROVED</code>, kiểm chứng Ajv + DAG &amp; Cache 0-token.</td>
+          </tr>
+          <tr>
+            <td><strong>ST-03</strong></td>
+            <td>Stage 3 Playwright Compiler, Runner &amp; Chain Verifier</td>
+            <td><strong>Đặng Duy Khánh</strong></td>
+            <td><code>playwrightCompiler.ts</code>, <code>playwrightRunner.ts</code>, <code>apiRuntime.ts</code></td>
+            <td>Code <code>*.api.spec.ts</code>, bài kiểm thử tích hợp cục bộ và Playwright HTML Report.</td>
+          </tr>
+          <tr>
+            <td><strong>ST-04</strong></td>
+            <td>SQLite, phân tích hồi quy và xuất báo cáo</td>
+            <td><strong>Đoàn Anh Tuấn</strong></td>
+            <td><code>sqlite.ts</code>, <code>maintenanceEngine.ts</code>, <code>regressionWorkflow.ts</code>, <code>xlsxBuilder.ts</code></td>
+            <td>Excel 3 sheet, dự báo đã khóa và báo cáo đối chiếu.</td>
+          </tr>
+          <tr>
+            <td><strong>ST-05</strong></td>
+            <td>UI: API Explorer &amp; Generate/Validate Studio</td>
+            <td><strong>Nguyen Thu</strong></td>
+            <td><code>ApiExplorer.tsx</code>, <code>TestCaseStudio.tsx</code>, <code>App.tsx</code></td>
+            <td>Modal AI Pool đa Key/Model, Tab 1 &amp; Tab 2 xem code Playwright trên UI.</td>
+          </tr>
+          <tr>
+            <td><strong>ST-06</strong></td>
+            <td>UI: Kết quả chạy và Thay đổi &amp; hồi quy</td>
+            <td><strong>Tạ Minh Đức</strong></td>
+            <td><code>ExecutionDashboard.tsx</code>, <code>ChangeRegression.tsx</code></td>
+            <td>Mở báo cáo Playwright, duyệt đề xuất và xem ba lượt đối chiếu.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>Bài kiểm thử tích hợp bao phủ năm thay đổi trên hai máy chủ Express cục bộ. Nghiệm thu trên backend của đề bài cần đặc tả mới và URL máy chủ tương ứng. Xem <a href="../README.md">hướng dẫn chạy dự án</a>.</p>
+    </section>
+  </div>
+</body>
+</html>

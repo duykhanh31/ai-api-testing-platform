@@ -1,0 +1,38 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+client/dist/
+server/dist/
+*.tsbuildinfo
+
+# Environment variables & secrets (NEVER commit API keys or DB credentials)
+.env
+.env.*
+!.env.example
+
+# Local SQLite runtime database
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+server/data/*.sqlite
+server/data/*.sqlite-shm
+server/data/*.sqlite-wal
+
+# Playwright runtime artifacts & reports
+playwright-report/
+test-results/
+data/playwright-reports/
+playwright-suite/.tmp-runs/
+playwright-suite/specs/
+/reports/
+
+# Local Word documents
+/docs/*.docx
+
+# Course slide deck containing lab database credentials in Slide 4
+*.pptx
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.log
