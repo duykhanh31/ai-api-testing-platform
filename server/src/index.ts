@@ -13,7 +13,7 @@ if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
 const dbPath = process.env.SQLITE_PATH || path.resolve(__dirname, '../../data/platform.sqlite');
 const port = Number(process.env.PORT || 3001);
 
-const store = new PlatformStore(dbPath, envPath);
+const store = new PlatformStore(dbPath);
 const app = createApp(store);
 
 app.listen(port, () => {

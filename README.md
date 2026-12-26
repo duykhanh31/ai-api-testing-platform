@@ -15,28 +15,36 @@ API TestBench is a browser-based OpenAPI and Swagger testing workbench. Import a
 
 ### Install & Run
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 * **Web UI (React + Vite):** `http://localhost:5173`
 * **Backend Engine (Express + SQLite + Playwright):** `http://localhost:3001`
 
+### Run with Docker Compose
+
+```bash
+docker compose up --build
+```
+
+Open http://localhost:3001. Compose binds the port to localhost and keeps SQLite and reports in the `testbench-data` volume. Set `TESTBENCH_PORT` to change the host port. The container reads AI settings from the environment or Compose's local `.env`. If the target API runs on the host, use its reachable address from the container (for Docker Desktop, use `host.docker.internal`).
+
 ### Run Automated Tests, Standalone Playwright CLI & Production Builds
 ```bash
 npm test                 # Unit & end-to-end 4-stage Playwright pipeline tests
 npm run build            # TypeScript checks (server + client) & Vite production build
-npm run test:playwright  # Direct standalone @playwright/test CLI execution
+npm run test:playwright  # Requires generated specs and an explicit PLAYWRIGHT_BASE_URL
 ```
 
 ---
 
-## 2. Zero-Cost High-Volume AI Strategy (`$0`)
+## 2. AI configuration and evidence
 
-Configured in `.env` (gitignored — see `.env.example`) or directly in the Web UI **AI Pool Settings** modal:
-1. **Free-Tier Multi-Model Auto-Failover:** Prioritizes high-quota free models (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-4-hydrogen`) with instant `0.3s` failover (`retries: none`) on `429` / `503`.
-2. **Team Multi-Key Pool (`GEMINI_API_KEYS`):** Accepts comma-separated free keys (e.g., 6 teammates' free Google AI Studio keys = `6x` daily quota with automatic key rotation).
-3. **0-Token Operation Schema SHA-256 Cache (`ai_generation_cache`):** Caches AI output by per-operation SHA-256 contract fingerprint so unchanged operations reuse cached scenarios in `0ms` / `0 tokens`, while Stage 2 (`Validate`) and Stage 3 (`Playwright Execute`) always run 100% locally at `0 tokens`.
-4. **OpenAI-Compatible Local/Free Fallback:** Supports **Local Ollama** (`http://localhost:11434/v1`) or **Groq Free Tier** (`https://api.groq.com/openai/v1`).
+Use `.env` (see `.env.example`) for startup settings. The web settings apply until the server restarts. The server never writes the keys back to the file. Use a Gemini key or a compatible endpoint such as Ollama. Availability and cost depend on the provider.
+
+Hybrid generation sends up to four operations per request and includes the variables extracted by each setup recipe. It validates responses before caching them and reports failed operations separately. Use `forceRefreshAi` to bypass cached responses. The exported Playwright ZIP includes a lockfile for `npm ci`.
+
+The [Hybrid verification report](docs/evidence/hybrid-playwright.md) includes a local replay using recorded Gemini responses. The generated specs and raw reports stay local.
 
 ---
 
@@ -46,7 +54,7 @@ Configured in `.env` (gitignored — see `.env.example`) or directly in the Web 
    * Import any Swagger 2.0 or OpenAPI 3.0 / 3.1 spec via Swagger UI URL (`/docs`, `swagger-initializer.js`, `drf-spectacular`, `swagger-ui-express`), OpenAPI JSON/YAML URL, raw paste, or file upload (`EN | VI` interface).
    * Synthesizes **`Prerequisite Recipes`** (Auth chaining `Register → Login → {{authToken}}`, resource IDs, `409` state setup, automated teardown) with a 1-click **`Verify Setup Chain`** live dry-run probe.
 2. **Test Suite**
-   * **Stage 1 (`GENERATE`):** Deterministic OpenAPI Schema-Rule matrix (`POSITIVE`, `NEGATIVE`, `BOUNDARY`, `STATEFUL`, `SECURITY`) + Zero-Cost Cached Hybrid AI semantic scenarios, carrying immutable `stableId` (`TC-<operationId>-<CAT>-<NNN>`) and **3-Zone `dependencyFootprint`** (`targetTouchpoints`, `setupTouchpoints[]`, `teardownTouchpoints[]`).
+   * **Stage 1 (`GENERATE`):** Deterministic OpenAPI Schema-Rule matrix (`POSITIVE`, `NEGATIVE`, `BOUNDARY`, `STATEFUL`, `SECURITY`) + Hybrid AI semantic scenarios, carrying immutable `stableId` (`TC-<operationId>-<CAT>-<NNN>`) and **3-Zone `dependencyFootprint`** (`targetTouchpoints`, `setupTouchpoints[]`, `teardownTouchpoints[]`).
    * **Stage 2 (`VALIDATE` — `Ajv` + DAG Quality Gate):** Statically verifies endpoint method/path, declared HTTP response statuses, `Ajv` request JSON Schema compliance, and Prerequisite DAG `{{var}}` bindings *before execution*, automatically attaches full **`JSON_SCHEMA`** response validation assertions, and supports 1-click **`Validate & Auto-Fix`** + **`Approve Validated`** lifecycle locking (`DRAFT` → `VALIDATED` → `APPROVED` → `NEEDS_UPDATE` → `DEPRECATED`).
    * Inspect compiled **`Playwright (.spec.ts)`** code per test (alongside Visual Form & Raw JSON) and download a standalone CI/CD **`Export Playwright (.zip)`** project (includes `playwright.config.ts`, `fixtures.recipes.ts`, `*.api.spec.ts`, and `.github/workflows/playwright-api.yml`).
 3. **Test Runs**
@@ -79,7 +87,7 @@ Configured in `.env` (gitignored — see `.env.example`) or directly in the Web 
 ├── server/
 │   ├── src/
 │   │   ├── services/openapiParser.ts          # [ST-01] Universal Swagger 2.0 / OpenAPI 3.x parser & candidate graph
-│   │   ├── services/testGenerator.ts          # [ST-02] Zero-Cost AI Pool (Failover/Multi-Key/SHA-256 Cache) & Recipes
+│   │   ├── services/testGenerator.ts          # [ST-02] AI Pool (Failover/Multi-Key/SHA-256 Cache) & Recipes
 │   │   ├── services/contractValidator.ts      # [ST-02] Stage 2: Ajv JSON Schema & Prerequisite DAG Quality Gate
 │   │   ├── services/playwrightCompiler.ts     # [ST-03] Stage 3: Playwright .spec.ts compiler & CI/CD ZIP packager
 │   │   ├── services/playwrightRunner.ts       # [ST-03] Stage 3: Real @playwright/test CLI execution bridge

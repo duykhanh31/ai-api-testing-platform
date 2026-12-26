@@ -82,14 +82,12 @@ export class PlatformStore {
   private runtimeOpenAiBaseUrl: string;
   private runtimeOpenAiApiKey: string;
   private runtimeOpenAiModel: string;
-  private envFilePath?: string;
 
-  constructor(dbPath: string, envFilePath?: string) {
+  constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.envFilePath = envFilePath;
 
     const envKeys = [
       ...parseKeyPool(process.env.GEMINI_API_KEYS),
@@ -294,7 +292,7 @@ export class PlatformStore {
     this.db.prepare('DELETE FROM ai_generation_cache').run();
   }
 
-  // Runtime AI Settings (secret keys masked in API responses and persisted only to gitignored .env)
+  // Runtime AI Settings (keys remain in memory and are masked in API responses)
   getAiSettings(): AiSettingsSummary {
     const primary = this.runtimeGeminiKeys[0] || '';
     const hasGemini = this.runtimeGeminiKeys.length > 0;
@@ -366,35 +364,6 @@ export class PlatformStore {
     }
     if (typeof params.openAiModel === 'string' && params.openAiModel.trim()) {
       this.runtimeOpenAiModel = params.openAiModel.trim();
-    }
-
-    if (this.envFilePath) {
-      this.persistEnvSettings();
-    }
-  }
-
-  private persistEnvSettings(): void {
-    if (!this.envFilePath) return;
-    try {
-      const lines: string[] = [
-        `PORT=${process.env.PORT || 3001}`,
-        `GEMINI_API_KEY=${this.runtimeGeminiKeys[0] || ''}`,
-        `GEMINI_API_KEYS=${this.runtimeGeminiKeys.join(',')}`,
-        `GEMINI_MODEL=${this.runtimeGeminiModel}`,
-        `AI_PROVIDER=${this.runtimeProvider}`,
-      ];
-      if (this.runtimeOpenAiBaseUrl) {
-        lines.push(`OPENAI_COMPAT_BASE_URL=${this.runtimeOpenAiBaseUrl}`);
-      }
-      if (this.runtimeOpenAiApiKey) {
-        lines.push(`OPENAI_COMPAT_API_KEY=${this.runtimeOpenAiApiKey}`);
-      }
-      if (this.runtimeOpenAiModel) {
-        lines.push(`OPENAI_COMPAT_MODEL=${this.runtimeOpenAiModel}`);
-      }
-      fs.writeFileSync(this.envFilePath, `${lines.join('\n')}\n`, 'utf-8');
-    } catch {
-      // Ignore filesystem write errors in read-only environments
     }
   }
 

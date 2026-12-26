@@ -494,6 +494,11 @@ export function App() {
             </div>
 
             <form onSubmit={handleSaveAiSettings} className="space-y-3">
+              <p className="text-xs text-slate-600">
+                {lang === 'vi'
+                  ? 'Cấu hình từ giao diện chỉ có hiệu lực đến khi máy chủ khởi động lại. Khi đó máy chủ đọc lại tệp .env.'
+                  : 'Settings entered here last until the server restarts. On restart, the server reads .env again.'}
+              </p>
               <div>
                 <label htmlFor="ai-provider" className="block text-xs font-semibold text-slate-700 mb-1">
                   {t.aiProviderLabel}
@@ -504,8 +509,8 @@ export function App() {
                   onChange={(e) => setProviderInput(e.target.value as AiProvider)}
                   className="w-full px-3 py-1.5 text-xs font-medium border border-slate-300 rounded bg-white"
                 >
-                  <option value="gemini">Google Gemini Free-Tier Pool (Auto-Failover)</option>
-                  <option value="openai-compatible">OpenAI-Compatible Local/Free (Ollama / Groq)</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai-compatible">OpenAI-compatible (Ollama / Groq)</option>
                 </select>
               </div>
 
@@ -519,9 +524,9 @@ export function App() {
                   onChange={(e) => setModelInput(e.target.value)}
                   className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
                 >
-                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (High-Quota Free — Recommended)</option>
-                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (High-Quota Free Backup)</option>
-                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Balanced Free Tier)</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
                 </select>
               </div>
 
@@ -564,7 +569,7 @@ export function App() {
                       setApiKeyInput(e.target.value);
                       if (settingsError) setSettingsError(null);
                     }}
-                    placeholder="key_1, key_2, key_3 (paste 1 key or multiple free keys separated by commas)"
+                    placeholder="key_1, key_2"
                     className="w-full px-3 py-1.5 text-xs font-mono border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 )}
@@ -595,7 +600,7 @@ export function App() {
                       type="password"
                       value={openAiKeyInput}
                       onChange={(e) => setOpenAiKeyInput(e.target.value)}
-                      placeholder={aiStatus.hasOpenAiKey ? '•••••• (saved)' : 'API Key (blank for Ollama)'}
+                      placeholder={aiStatus.hasOpenAiKey ? '••••••' : 'API Key (blank for Ollama)'}
                       className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
                     />
                   </div>
