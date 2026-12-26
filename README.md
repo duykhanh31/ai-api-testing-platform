@@ -4,6 +4,10 @@ API TestBench is a browser-based OpenAPI and Swagger testing workbench. Import a
 
 ---
 
+- **Live Demo:** https://api-studio-live.onrender.com/
+
+---
+
 ## 1. Quick Start (Local Development)
 
 ### Prerequisites
