@@ -416,7 +416,20 @@ export function ExecutionDashboard({
               </div>
 
               <div className="divide-y divide-slate-200 max-h-[640px] overflow-y-auto">
-                {activeSpec.operations
+                {[
+                  ...activeSpec.operations,
+                  ...Array.from(
+                    new Set(
+                      filteredResults
+                        .map((r) => r.operationId)
+                        .filter((opId) => !activeSpec.operations.some((o) => o.operationId === opId)),
+                    ),
+                  ).map((customOpId) => ({
+                    operationId: customOpId,
+                    method: 'CUSTOM' as const,
+                    path: customOpId,
+                  })),
+                ]
                   .filter((op) => opFilter === 'ALL' || op.operationId === opFilter)
                   .map((op) => {
                     const opRes = filteredResults.filter((r) => r.operationId === op.operationId);

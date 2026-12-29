@@ -677,12 +677,29 @@ export function TestCaseStudio({
 
             {/* Grouped by API Operation Accordion with Per-API Category Filters */}
             <div className="divide-y divide-slate-200 max-h-[680px] overflow-y-auto">
-              {activeSpec.operations
+              {[
+                ...activeSpec.operations,
+                ...Array.from(
+                  new Set(
+                    filteredTests
+                      .map((tc) => tc.operationId)
+                      .filter((opId) => !activeSpec.operations.some((o) => o.operationId === opId)),
+                  ),
+                ).map((customOpId) => ({
+                  operationId: customOpId,
+                  method: 'CUSTOM' as const,
+                  path: customOpId,
+                })),
+              ]
                 .filter((op) => opScope === 'ALL' || op.operationId === opScope)
                 .map((op) => {
                   const opAllFiltered = filteredTests.filter((tc) => tc.operationId === op.operationId);
-                  if (opAllFiltered.length === 0 && search.trim()) return null;
-                  const localCat = perOpCatFilter[op.operationId] ?? 'ALL';
+                  if (opAllFiltered.length === 0 && (search.trim() || catFilter !== 'ALL' || op.method === 'CUSTOM')) return null;
+                  const rawLocalCat = perOpCatFilter[op.operationId] ?? 'ALL';
+                  const localCat =
+                    rawLocalCat === 'ALL' || opAllFiltered.some((tc) => tc.category === rawLocalCat)
+                      ? rawLocalCat
+                      : 'ALL';
                   const opShownTests =
                     localCat === 'ALL'
                       ? opAllFiltered
@@ -739,15 +756,25 @@ export function TestCaseStudio({
                                 <Download className="w-2.5 h-2.5" />
                                 .spec
                               </a>
-                              <button
-                                type="button"
-                                title={`Run ${op.operationId}`}
-                                onClick={() => onRunSubset(opShownTests.map((tc) => tc.id))}
-                                className="p-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                              <a
+                                href={`/api/specs/${activeSpec.id}/playwright/export?operationId=${encodeURIComponent(op.operationId)}`}
+                                title={t.downloadApiZip}
+                                className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded flex items-center gap-0.5"
                               >
-                                <Play className="w-2.5 h-2.5" />
-                              </button>
+                                <Download className="w-2.5 h-2.5" />
+                                .zip
+                              </a>
                             </>
+                          )}
+                          {opShownTests.length > 0 && (
+                            <button
+                              type="button"
+                              title={`Run ${op.operationId} (${opShownTests.length})`}
+                              onClick={() => onRunSubset(opShownTests.map((tc) => tc.id))}
+                              className="p-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                            >
+                              <Play className="w-2.5 h-2.5" />
+                            </button>
                           )}
                         </div>
                       </div>

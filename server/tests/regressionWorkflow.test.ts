@@ -5,6 +5,7 @@ import express from 'express';
 import type { Express } from 'express';
 import { createApp } from '../src/app.ts';
 import { PlatformStore } from '../src/db/sqlite.ts';
+import { regressionHtml, regressionMarkdown } from '../src/services/regressionWorkflow.ts';
 import type {
   ImpactForecast,
   MaintenanceAnalysisReport,
@@ -240,6 +241,25 @@ test('Locks a snapshot, verifies five contract changes and compares actual Playw
       assert.equal(report.status, 200);
       await report.arrayBuffer();
     }
+
+    // Verify zero-denominator (0/0 -> N/A (0/0)) safety when TP=0, FP=0, FN=0, TN=1 (RF-5)
+    const zeroDenomComp: RegressionComparison = {
+      ...final,
+      accuracy: {
+        truePositives: 0,
+        falsePositives: 0,
+        falseNegatives: 0,
+        trueNegatives: 1,
+        unverified: 0,
+        precision: null,
+        recall: null,
+        f1: null,
+      },
+    };
+    const zeroMd = regressionMarkdown(forecast, zeroDenomComp);
+    const zeroHtml = regressionHtml(forecast, zeroDenomComp);
+    assert.ok(zeroMd.includes('Precision N/A (0/0) · Recall N/A (0/0) · F1 N/A (0/0)'));
+    assert.ok(!zeroMd.includes('NaN') && !zeroHtml.includes('NaN'));
   } finally {
     await Promise.all([platform.close(), target.close(), base.close()]);
     store.close();

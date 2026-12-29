@@ -25,6 +25,7 @@ import {
   buildSrsToSwaggerRtm,
   extractSrsRequirements,
   synthesizeGapTestsFromRtm,
+  tagTestCasesWithSrsRequirements,
 } from '../services/srsMapper.ts';
 import {
   validateSuiteContracts,
@@ -561,7 +562,10 @@ export function createApiRouter(store: PlatformStore): Router {
           aiNote = aiRes.aiNote || aiNote;
         }
 
-        store.replaceGeneratedTests(spec.id, [...schemaOnlyTests, ...newAiTests], targetOpIds, true);
+        const taggedKeepTests = latestSrs
+          ? tagTestCasesWithSrsRequirements(latestSrs, spec, [...schemaOnlyTests, ...newAiTests])
+          : [...schemaOnlyTests, ...newAiTests];
+        store.replaceGeneratedTests(spec.id, taggedKeepTests, targetOpIds, true);
 
         res.json({
           testCases: store.listTestCases(spec.id),
@@ -584,7 +588,10 @@ export function createApiRouter(store: PlatformStore): Router {
       const retained = store.listTestCases(spec.id).filter(tc =>
         failed.has(tc.operationId) && (tc.source === 'AI' || tc.source === 'HYBRID'),
       );
-      store.transaction(() => store.replaceGeneratedTests(spec.id, [...result.testCases, ...retained], targetOpIds, false));
+      const taggedAll = latestSrs
+        ? tagTestCasesWithSrsRequirements(latestSrs, spec, [...result.testCases, ...retained])
+        : [...result.testCases, ...retained];
+      store.transaction(() => store.replaceGeneratedTests(spec.id, taggedAll, targetOpIds, false));
 
       res.json({
         testCases: store.listTestCases(spec.id),
@@ -793,6 +800,10 @@ export function createApiRouter(store: PlatformStore): Router {
       ? req.query.operationId.trim()
       : undefined;
     const tests = store.listTestCases(spec.id);
+    if (opId && !tests.some((t) => t.enabled !== false && t.operationId === opId)) {
+      res.status(404).json({ error: `No enabled test cases found for operation ${opId}` });
+      return;
+    }
     const recipes = store.listRecipes(spec.id);
     const zipBuf = exportPlaywrightSuiteZip(spec, tests, recipes, {
       filterOperationIds: opId ? [opId] : undefined,
@@ -870,10 +881,18 @@ export function createApiRouter(store: PlatformStore): Router {
       const selectedEngine = engine === 'IN_PROCESS' ? 'IN_PROCESS' : 'PLAYWRIGHT';
 
       let tests = store.listTestCases(spec.id);
-      if (Array.isArray(testCaseIds) && testCaseIds.length > 0) {
+      if (Array.isArray(testCaseIds)) {
+        if (testCaseIds.length === 0) {
+          res.status(400).json({ error: 'Select at least one test case to execute.' });
+          return;
+        }
         const set = new Set(testCaseIds);
         tests = tests.filter((t) => set.has(t.id));
-      } else if (Array.isArray(operationIds) && operationIds.length > 0) {
+      } else if (Array.isArray(operationIds)) {
+        if (operationIds.length === 0) {
+          res.status(400).json({ error: 'Select at least one operation to execute.' });
+          return;
+        }
         const opSet = new Set(operationIds);
         tests = tests.filter((t) => opSet.has(t.operationId));
       }

@@ -17,8 +17,11 @@ function sanitizeFileSlug(input: string): string {
   return input.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'spec';
 }
 
-function escapeSingleQuotes(input: string): string {
-  return input.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, ' ');
+function sanitizeCommentText(input: unknown): string {
+  return String(input ?? '')
+    .replace(/[\r\n\u2028\u2029]+/g, ' ')
+    .replace(/\*\//g, '* /')
+    .trim();
 }
 
 function resolveEffectiveSteps(
@@ -50,6 +53,13 @@ export function compileReadablePlaywrightSpec(
   const testBlocks = activeTests.map((tc) => {
     const recipe = recipeMap.get(tc.operationId);
     const { setupSteps, teardownSteps } = resolveEffectiveSteps(tc, recipe);
+    const reqJson = JSON.stringify(tc.request);
+    const hasUnresolvedPlaceholders = /\{\{(?!\$(?:runId|uniqueEmail|freshEmail|timestamp|randomUuid|uuid|randomInt)\b)[^}]+\}\}/.test(reqJson);
+    const shouldRunSetup = !tc.useRecipeSetup
+      ? setupSteps.length > 0
+      : hasUnresolvedPlaceholders || (tc.category === 'POSITIVE' && setupSteps.length > 0);
+    const activeSetup = shouldRunSetup ? setupSteps : [];
+
     const tags = [
       tc.category,
       tc.istqbTechnique ? `ISTQB:${tc.istqbTechnique}` : '',
@@ -58,81 +68,109 @@ export function compileReadablePlaywrightSpec(
       .filter(Boolean)
       .join(' · ');
 
-    const setupCode = setupSteps
+    const setupCode = activeSetup
       .map(
-        (step, idx) => `    await test.step('Setup ${idx + 1}: ${escapeSingleQuotes(step.label)} (${step.method} ${escapeSingleQuotes(step.path)})', async () => {
-      const res = await sendStep(request, vars, ${JSON.stringify(step.method)}, ${JSON.stringify(step.path)}, ${JSON.stringify(step.query ?? undefined)}, ${JSON.stringify(step.headers ?? undefined)}, ${JSON.stringify(step.body ?? undefined)});
-      ${step.expectedStatus ? `expect(res.status()).toBe(${step.expectedStatus});` : 'expect(res.status()).toBeLessThan(400);'}
-      const body = await safeJson(res);
+        (step, idx) => `      await test.step(${JSON.stringify(`Setup ${idx + 1}: ${step.label} (${step.method} ${step.path})`)}, async () => {
+        const { res } = await sendStep(request, vars, ${JSON.stringify(step.method)}, ${JSON.stringify(step.path)}, ${JSON.stringify(step.query ?? undefined)}, ${JSON.stringify(step.headers ?? undefined)}, ${JSON.stringify(step.body ?? undefined)});
+        ${step.expectedStatus ? `expect(res.status()).toBe(${step.expectedStatus});` : 'expect(res.status()).toBeLessThan(400);'}
+        const body = await safeJson(res);
+        captureImplicitIds(res.status(), body, vars);
 ${(step.extractions ?? [])
   .map(
     (ext) =>
-      `      vars[${JSON.stringify(ext.variableName)}] = readPath(body, ${JSON.stringify(ext.jsonPath)});`,
+      `        vars[${JSON.stringify(ext.variableName)}] = readPath(body, ${JSON.stringify(ext.jsonPath)});`,
   )
   .join('\n')}
-    });`,
+      });`,
       )
       .join('\n\n');
 
     const assertionLines = tc.assertions
-      .map((a) => {
+      .map((a, idx) => {
         if (a.type === 'STATUS_CODE' && typeof a.expected === 'number') {
-          return `      expect(res.status(), ${JSON.stringify(a.description)}).toBe(${a.expected});`;
+          return `        expect(res.status(), ${JSON.stringify(a.description)}).toBe(${a.expected});`;
         }
         if (a.type === 'STATUS_IN' && Array.isArray(a.expected)) {
-          return `      expect(${JSON.stringify(a.expected)}, ${JSON.stringify(a.description)}).toContain(res.status());`;
+          return `        expect(${JSON.stringify(a.expected)}, ${JSON.stringify(a.description)}).toContain(res.status());`;
         }
         if (a.type === 'JSON_PATH_EXISTS' && a.target) {
-          return `      expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toBeDefined();`;
+          return `        expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toBeDefined();`;
         }
         if (a.type === 'JSON_PATH_EQUALS' && a.target) {
-          return `      expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toEqual(resolveVal(${JSON.stringify(a.expected)}, vars));`;
+          return `        expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toEqual(resolveVal(${JSON.stringify(a.expected)}, vars));`;
+        }
+        if (a.type === 'JSON_PATH_TYPE' && a.target && typeof a.expected === 'string') {
+          return `        expect(valueMatchesType(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.expected)}), ${JSON.stringify(a.description)}).toBe(true);`;
         }
         if (a.type === 'JSON_PATH_NOT_EMPTY' && a.target) {
-          return `      expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toBeTruthy();`;
+          return `        expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toBeTruthy();`;
         }
         if (a.type === 'JSON_PATH_GT' && a.target && typeof a.expected === 'number') {
-          return `      expect(Number(readPath(body, ${JSON.stringify(a.target)}))).toBeGreaterThan(${a.expected});`;
+          return `        expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBeGreaterThan(${a.expected});`;
         }
         if (a.type === 'JSON_PATH_GTE' && a.target && typeof a.expected === 'number') {
-          return `      expect(Number(readPath(body, ${JSON.stringify(a.target)}))).toBeGreaterThanOrEqual(${a.expected});`;
+          return `        expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBeGreaterThanOrEqual(${a.expected});`;
+        }
+        if (a.type === 'RESPONSE_TIME_MS_LT' && typeof a.expected === 'number') {
+          return `        expect(latencyMs, ${JSON.stringify(a.description)}).toBeLessThan(${a.expected});`;
+        }
+        if (a.type === 'PATH_ID_EQUALS' && a.target && typeof a.expected === 'number') {
+          return `        {
+          const segments = new URL(url).pathname.split('/').filter(Boolean);
+          const expectedSeg = segments.at(-${a.expected});
+          expect(String(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBe(expectedSeg !== undefined ? decodeURIComponent(expectedSeg) : undefined);
+        }`;
+        }
+        if (a.type === 'QUERY_LTE' && a.target && typeof a.expected === 'string') {
+          return `        {
+          const qLimit = Number(new URL(url).searchParams.get(${JSON.stringify(a.expected)}));
+          expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBeLessThanOrEqual(qLimit);
+        }`;
         }
         if (a.type === 'PRODUCT_EQUALS' && a.target && Array.isArray(a.expected) && a.expected.length === 2) {
-          return `      expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBe(Number(readPath(body, ${JSON.stringify(a.expected[0])})) * Number(readPath(body, ${JSON.stringify(a.expected[1])})));`;
+          return `        expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBe(Number(readPath(body, ${JSON.stringify(a.expected[0])})) * Number(readPath(body, ${JSON.stringify(a.expected[1])})));`;
         }
         if (a.type === 'SUM_EQUALS' && a.target && Array.isArray(a.expected) && a.expected.length === 2) {
-          return `      const items_${a.id.replace(/[^a-zA-Z0-9]/g, '_')} = (readPath(body, ${JSON.stringify(a.expected[0])}) as unknown[]) ?? [];
-      const sum_${a.id.replace(/[^a-zA-Z0-9]/g, '_')} = items_${a.id.replace(/[^a-zA-Z0-9]/g, '_')}.reduce<number>((acc, it) => acc + Number(readPath(it, ${JSON.stringify(a.expected[1])}) ?? 0), 0);
-      expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBe(sum_${a.id.replace(/[^a-zA-Z0-9]/g, '_')});`;
+          return `        {
+          const items_${idx} = (readPath(body, ${JSON.stringify(a.expected[0])}) as unknown[]) ?? [];
+          const sum_${idx} = items_${idx}.reduce<number>((acc, it) => acc + Number(readPath(it, ${JSON.stringify(a.expected[1])}) ?? 0), 0);
+          expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBe(sum_${idx});
+        }`;
         }
         if (a.type === 'JSON_SCHEMA' && a.expected && typeof a.expected === 'object') {
-          const reqKeys = Array.isArray((a.expected as { required?: unknown[] }).required)
-            ? ((a.expected as { required: string[] }).required)
-            : [];
-          if (reqKeys.length > 0) {
-            return `      for (const reqKey of ${JSON.stringify(reqKeys)}) { expect(body && typeof body === 'object' && reqKey in (body as Record<string, unknown>), \`Schema required property \${reqKey}\`).toBe(true); }`;
+          const schemaObj = a.expected as { required?: string[]; properties?: Record<string, { type?: string }> };
+          const reqKeys = Array.isArray(schemaObj.required) ? schemaObj.required : [];
+          const propTypes = Object.entries(schemaObj.properties ?? {})
+            .filter(([, p]) => typeof p?.type === 'string')
+            .map(([k, p]) => [k, p.type as string] as const);
+          if (reqKeys.length > 0 || propTypes.length > 0) {
+            return `        assertJsonSchemaSubset(body, ${JSON.stringify(reqKeys)}, ${JSON.stringify(propTypes)});`;
           }
         }
-        return `      // Assertion ${a.type}: ${a.description}`;
+        return `        // Assertion ${sanitizeCommentText(a.type)}: ${sanitizeCommentText(a.description)}`;
       })
       .join('\n');
 
-    const teardownCode = teardownSteps
+    const teardownCode = (shouldRunSetup ? teardownSteps : [])
       .map(
-        (step, idx) => `    await test.step('Teardown ${idx + 1}: ${escapeSingleQuotes(step.label)}', async () => {
-      await sendStep(request, vars, ${JSON.stringify(step.method)}, ${JSON.stringify(step.path)}, ${JSON.stringify(step.query ?? undefined)}, ${JSON.stringify(step.headers ?? undefined)}, ${JSON.stringify(step.body ?? undefined)});
-    });`,
+        (step, idx) => `      await test.step(${JSON.stringify(`Teardown ${idx + 1}: ${step.label}`)}, async () => {
+        await sendStep(request, vars, ${JSON.stringify(step.method)}, ${JSON.stringify(step.path)}, ${JSON.stringify(step.query ?? undefined)}, ${JSON.stringify(step.headers ?? undefined)}, ${JSON.stringify(step.body ?? undefined)});
+      });`,
       )
       .join('\n');
 
-    return `  test('${escapeSingleQuotes(`${tc.stableId}: ${tc.title} [${tags}]`)}', async ({ request }) => {
+    return `  test(${JSON.stringify(`${tc.stableId}: ${tc.title} [${tags}]`)}, async ({ request }) => {
     const vars = createVars();
-${setupCode ? setupCode + '\n\n' : ''}    await test.step('Target: ${tc.request.method} ${escapeSingleQuotes(tc.request.path)}', async () => {
-      const res = await sendStep(request, vars, ${JSON.stringify(tc.request.method)}, ${JSON.stringify(tc.request.path)}, ${JSON.stringify(tc.request.query ?? undefined)}, ${JSON.stringify(tc.request.headers ?? undefined)}, ${JSON.stringify(tc.request.body ?? undefined)});
-      const body = await safeJson(res);
+    try {
+${setupCode ? setupCode + '\n\n' : ''}      await test.step(${JSON.stringify(`Target: ${tc.request.method} ${tc.request.path}`)}, async () => {
+        const { res, url, latencyMs } = await sendStep(request, vars, ${JSON.stringify(tc.request.method)}, ${JSON.stringify(tc.request.path)}, ${JSON.stringify(tc.request.query ?? undefined)}, ${JSON.stringify(tc.request.headers ?? undefined)}, ${JSON.stringify(tc.request.body ?? undefined)}, ${Boolean(tc.omitAuthHeader)});
+        const body = await safeJson(res);
 ${assertionLines}
-    });
-${teardownCode ? '\n' + teardownCode : ''}  });`;
+      });
+    } finally {
+${teardownCode || '      // No teardown steps required'}
+    }
+  });`;
   });
 
   return `import crypto from 'node:crypto';
@@ -141,8 +179,8 @@ import type { APIRequestContext, APIResponse } from '@playwright/test';
 
 /**
  * Standalone Local Maintainable Playwright API Script
- * Generated by API TestBench — ${spec.title} (${displaySpecVersion(spec)})
- * Run locally: PLAYWRIGHT_BASE_URL=${spec.baseUrl} npx playwright test
+ * Generated by API TestBench — ${sanitizeCommentText(spec.title)} (${sanitizeCommentText(displaySpecVersion(spec))})
+ * Run locally: PLAYWRIGHT_BASE_URL=${sanitizeCommentText(spec.baseUrl)} npx playwright test
  */
 const BASE_URL = (process.env.PLAYWRIGHT_BASE_URL || ${JSON.stringify(spec.baseUrl)}).replace(/\\/+$/, '');
 
@@ -151,20 +189,24 @@ function createVars(): Record<string, unknown> {
   return { $runId: runId, $uniqueEmail: \`test.\${runId}@example.com\` };
 }
 
+function evalMacro(k: string, vars: Record<string, unknown>): unknown {
+  if (k === '$randomUuid' || k === '$uuid') return crypto.randomUUID();
+  if (k === '$randomInt') return 100000 + Math.floor(Math.random() * 900000);
+  if (k === '$timestamp') return Date.now();
+  if (k === '$freshEmail') return \`test.\${Date.now().toString(36)}_\${crypto.randomUUID().slice(0, 6)}@example.com\`;
+  return k in vars ? vars[k] : undefined;
+}
+
 function resolveVal(input: unknown, vars: Record<string, unknown>): unknown {
   if (typeof input === 'string') {
     const exact = input.match(/^\\{\\{([^}]+)\\}\\}$/);
     if (exact) {
-      const k = exact[1].trim();
-      if (k === '$randomUuid') return crypto.randomUUID();
-      if (k === '$randomInt') return 100000 + Math.floor(Math.random() * 900000);
-      if (k in vars) return vars[k];
+      const m = evalMacro(exact[1].trim(), vars);
+      if (m !== undefined) return m;
     }
     return input.replace(/\\{\\{([^}]+)\\}\\}/g, (raw, key: string) => {
-      const k = key.trim();
-      if (k === '$randomUuid') return crypto.randomUUID();
-      if (k === '$randomInt') return String(100000 + Math.floor(Math.random() * 900000));
-      return k in vars && vars[k] !== undefined ? String(vars[k]) : raw;
+      const m = evalMacro(key.trim(), vars);
+      return m !== undefined ? String(m) : raw;
     });
   }
   if (Array.isArray(input)) return input.map((v) => resolveVal(v, vars));
@@ -189,6 +231,37 @@ function readPath(payload: unknown, jsonPath: string): unknown {
   return cur;
 }
 
+function captureImplicitIds(status: number, body: unknown, vars: Record<string, unknown>): void {
+  if (status >= 200 && status < 300 && body && typeof body === 'object' && !Array.isArray(body)) {
+    for (const [k, v] of Object.entries(body as Record<string, unknown>)) {
+      if (/id$/i.test(k) && (typeof v === 'string' || typeof v === 'number') && !(k in vars)) {
+        vars[k] = v;
+      }
+    }
+  }
+}
+
+function valueMatchesType(val: unknown, expectedType: string): boolean {
+  if (expectedType === 'array') return Array.isArray(val);
+  if (expectedType === 'integer') return typeof val === 'number' && Number.isInteger(val);
+  if (expectedType === 'number') return typeof val === 'number' && Number.isFinite(val);
+  if (expectedType === 'object') return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+  return typeof val === expectedType;
+}
+
+function assertJsonSchemaSubset(body: unknown, reqKeys: string[], propTypes: ReadonlyArray<readonly [string, string]>): void {
+  expect(Boolean(body) && typeof body === 'object' && !Array.isArray(body)).toBe(true);
+  const obj = body as Record<string, unknown>;
+  for (const reqKey of reqKeys) {
+    expect(reqKey in obj, \`Schema required property \${reqKey}\`).toBe(true);
+  }
+  for (const [prop, typ] of propTypes) {
+    if (obj[prop] !== undefined && obj[prop] !== null) {
+      expect(valueMatchesType(obj[prop], typ), \`Property \${prop} must be \${typ}\`).toBe(true);
+    }
+  }
+}
+
 async function safeJson(res: APIResponse): Promise<unknown> {
   const txt = await res.text();
   try { return txt ? JSON.parse(txt) : null; } catch { return txt; }
@@ -202,7 +275,8 @@ async function sendStep(
   query?: Record<string, string>,
   headers?: Record<string, string>,
   body?: unknown,
-): Promise<APIResponse> {
+  omitAuth = false,
+): Promise<{ res: APIResponse; url: string; latencyMs: number }> {
   const resolvedPath = String(resolveVal(rawPath, vars));
   const url = new URL(resolvedPath.startsWith('http') ? resolvedPath : \`\${BASE_URL}\${resolvedPath.startsWith('/') ? '' : '/'}\${resolvedPath}\`);
   if (query) {
@@ -210,16 +284,33 @@ async function sendStep(
       if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     }
   }
-  const resolvedHeaders = (resolveVal(headers ?? {}, vars) as Record<string, string>) || {};
+  const rawHeaders = (resolveVal(headers ?? {}, vars) as Record<string, string>) || {};
+  const mergedHeaders: Record<string, string> = { Accept: 'application/json' };
+  let contentType = '';
+  for (const [hk, hv] of Object.entries(rawHeaders)) {
+    if (omitAuth && /^authorization$/i.test(hk)) continue;
+    if (/^content-type$/i.test(hk)) contentType = hv.toLowerCase();
+    mergedHeaders[hk] = hv;
+  }
   const resolvedBody = body !== undefined ? resolveVal(body, vars) : undefined;
-  return request.fetch(url.toString(), {
+  if (resolvedBody !== undefined && !contentType) {
+    mergedHeaders['Content-Type'] = 'application/json';
+    contentType = 'application/json';
+  }
+  const isForm = contentType.includes('application/x-www-form-urlencoded') && resolvedBody && typeof resolvedBody === 'object' && !Array.isArray(resolvedBody);
+  const start = performance.now();
+  const res = await request.fetch(url.toString(), {
     method,
-    headers: { Accept: 'application/json', ...(resolvedBody !== undefined ? { 'Content-Type': 'application/json' } : {}), ...resolvedHeaders },
-    data: resolvedBody,
+    headers: mergedHeaders,
+    ...(isForm
+      ? { form: Object.fromEntries(Object.entries(resolvedBody as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, typeof v === 'number' || typeof v === 'boolean' ? v : String(v)])) }
+      : { data: resolvedBody }),
+    failOnStatusCode: false,
   });
+  return { res, url: url.toString(), latencyMs: Math.round((performance.now() - start) * 100) / 100 };
 }
 
-test.describe('${escapeSingleQuotes(suiteTitle)}', () => {
+test.describe(${JSON.stringify(suiteTitle)}, () => {
 ${testBlocks.join('\n\n')}
 });
 `;
@@ -251,12 +342,12 @@ import { runPlaywrightContractTest } from '${helperImportPath}';
 
 /**
  * Generated by API TestBench
- * Spec: ${spec.title} (${displaySpecVersion(spec)})
- * Operation: ${op ? `${op.method} ${op.path}` : tc.operationId}
- * Lifecycle: ${tc.lifecycleStatus ?? 'VALIDATED'} • Validation: ${tc.validation?.status ?? 'VALIDATED'}
+ * Spec: ${sanitizeCommentText(spec.title)} (${sanitizeCommentText(displaySpecVersion(spec))})
+ * Operation: ${sanitizeCommentText(op ? `${op.method} ${op.path}` : tc.operationId)}
+ * Lifecycle: ${sanitizeCommentText(tc.lifecycleStatus ?? 'VALIDATED')} • Validation: ${sanitizeCommentText(tc.validation?.status ?? 'VALIDATED')}
  */
-test.describe('${escapeSingleQuotes(tc.operationId)} — ${escapeSingleQuotes(op ? `${op.method} ${op.path}` : tc.request.path)}', () => {
-  test('${escapeSingleQuotes(`${tc.stableId}: ${tc.title} [${tc.category}]`)}', async ({ request }, testInfo) => {
+test.describe(${JSON.stringify(`${tc.operationId} — ${op ? `${op.method} ${op.path}` : tc.request.path}`)}, () => {
+  test(${JSON.stringify(`${tc.stableId}: ${tc.title} [${tc.category}]`)}, async ({ request }, testInfo) => {
     await runPlaywrightContractTest({
       request,
       testInfo,
@@ -291,7 +382,7 @@ export interface RecipeFixture {
   teardownSteps: RuntimeStep[];
 }
 
-// Single-point maintainable Prerequisite Recipes for ${spec.title} (${displaySpecVersion(spec)})
+// Single-point maintainable Prerequisite Recipes for ${sanitizeCommentText(spec.title)} (${sanitizeCommentText(displaySpecVersion(spec))})
 export const recipes: Record<string, RecipeFixture> = ${JSON.stringify(Object.fromEntries(entries), null, 2)};
 `;
 }
@@ -333,7 +424,7 @@ function buildOperationSpecFileCode(
         ? `recipes[${JSON.stringify(tc.operationId)}]?.teardownSteps ?? []`
         : JSON.stringify(teardownSteps, null, 6);
 
-    return `  test('${escapeSingleQuotes(`${tc.stableId}: ${tc.title} [${tc.category}]`)}', async ({ request }, testInfo) => {
+    return `  test(${JSON.stringify(`${tc.stableId}: ${tc.title} [${tc.category}]`)}, async ({ request }, testInfo) => {
     await runPlaywrightContractTest({
       request,
       testInfo,
@@ -348,7 +439,7 @@ function buildOperationSpecFileCode(
 
   return `${headerLines.join('\n')}
 
-test.describe('${escapeSingleQuotes(operationId)} — ${escapeSingleQuotes(op ? `${op.method} ${op.path}` : operationId)}', () => {
+test.describe(${JSON.stringify(`${operationId} — ${op ? `${op.method} ${op.path}` : operationId}`)}, () => {
 ${testBlocks.join('\n\n')}
 });
 `;

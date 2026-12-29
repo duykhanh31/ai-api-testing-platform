@@ -3,15 +3,45 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { describe, it } from 'node:test';
 import express from 'express';
 import { createApp } from '../src/app.ts';
 import { PlatformStore } from '../src/db/sqlite.ts';
-import { compileReadablePlaywrightSpec } from '../src/services/playwrightCompiler.ts';
+import { compileReadablePlaywrightSpec, compileTestCasePlaywrightCode } from '../src/services/playwrightCompiler.ts';
 import { parseOpenApiSpec } from '../src/services/openapiParser.ts';
+import { executeTestSuite } from '../src/services/testRunner.ts';
 import { generateSchemaTestCases, synthesizePrerequisiteRecipes } from '../src/services/testGenerator.ts';
+
+function extractZipToDir(zip: Buffer, destDir: string): void {
+  let end = zip.length - 22;
+  while (end >= 0 && zip.readUInt32LE(end) !== 0x06054b50) end -= 1;
+  assert.ok(end >= 0, 'Missing ZIP central directory');
+  const count = zip.readUInt16LE(end + 10);
+  let offset = zip.readUInt32LE(end + 16);
+  for (let i = 0; i < count; i += 1) {
+    assert.equal(zip.readUInt32LE(offset), 0x02014b50);
+    const method = zip.readUInt16LE(offset + 10);
+    const compressed = zip.readUInt32LE(offset + 20);
+    const nameLen = zip.readUInt16LE(offset + 28);
+    const extraLen = zip.readUInt16LE(offset + 30);
+    const commentLen = zip.readUInt16LE(offset + 32);
+    const localOffset = zip.readUInt32LE(offset + 42);
+    const entryName = zip.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (entryName.endsWith('/')) continue;
+    const localNameLen = zip.readUInt16LE(localOffset + 26);
+    const localExtraLen = zip.readUInt16LE(localOffset + 28);
+    const start = localOffset + 30 + localNameLen + localExtraLen;
+    const raw = zip.subarray(start, start + compressed);
+    const content = method === 0 ? raw : zlib.inflateRawSync(raw);
+    const outPath = path.join(destDir, entryName);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, content);
+  }
+}
 
 const EXPORT_SPEC = {
   openapi: '3.1.0',
@@ -169,23 +199,81 @@ describe('ST-03: Local Maintainable Playwright Script (.spec.ts) & Per-API Mini-
       assert.ok((dlOp.headers.get('content-disposition') || '').includes('getCustomer.api.spec.ts'));
       const opText = await dlOp.text();
 
+      const dlMissingZip = await fetch(`${apiUrl}/api/specs/${spec.id}/playwright/export?operationId=nonExistentOp`);
+      assert.equal(dlMissingZip.status, 404);
+
       const dlOpZip = await fetch(`${apiUrl}/api/specs/${spec.id}/playwright/export?operationId=getCustomer`);
       assert.equal(dlOpZip.status, 200);
       const zipBuf = Buffer.from(await dlOpZip.arrayBuffer());
       assert.ok(zipBuf.includes(Buffer.from('specs/getCustomer.api.spec.ts')));
       assert.ok(!zipBuf.includes(Buffer.from('specs/createCustomer.api.spec.ts')));
 
+      // Extract per-API mini-ZIP to disk and verify 100% PASS/FAIL parity against platform execution!
+      const zipRunDir = path.join(tmpDir, 'mini-zip');
+      extractZipToDir(zipBuf, zipRunDir);
+      const platformRun = await executeTestSuite(parsedSpec, getCustTests, recipes, { targetBaseUrl: targetUrl });
+      const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
+      const evidencePath = path.join(zipRunDir, 'evidence.jsonl');
+      let zipCliOut = '';
+      const zipExitCode = await new Promise<number>((resolve, reject) => {
+        const child = spawn(process.execPath, [cliPath, 'test', '--config', path.join(zipRunDir, 'playwright.config.ts')], {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            PLAYWRIGHT_BASE_URL: targetUrl,
+            PLAYWRIGHT_EVIDENCE_FILE: evidencePath,
+            FORCE_COLOR: '0',
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        child.stdout.on('data', (d: Buffer) => { zipCliOut += d.toString(); });
+        child.stderr.on('data', (d: Buffer) => { zipCliOut += d.toString(); });
+        child.on('error', reject);
+        child.on('close', (code) => resolve(code ?? 1));
+      });
+      assert.equal(zipExitCode, 0, `Extracted per-API mini-ZIP must PASS via Playwright CLI:\n${zipCliOut}`);
+      const evidenceRaw = fs.readFileSync(evidencePath, 'utf8').trim();
+      const zipEvidence = evidenceRaw.split('\n').map((line) => JSON.parse(line) as { stableId: string; verdict: string });
+      assert.equal(zipEvidence.length, platformRun.results.length);
+      for (const platRes of platformRun.results) {
+        const tcStable = getCustTests.find((t) => t.id === platRes.testCaseId)!.stableId;
+        const zipRes = zipEvidence.find((e) => e.stableId === tcStable);
+        assert.equal(zipRes?.verdict, platRes.verdict, `Local mini-ZIP verdict mismatch on ${tcStable}`);
+      }
+
+      // Verify comment-breakout / newline sanitization in generated .spec.ts code (Critical #1)
+      const hostileSpec = {
+        ...parsedSpec,
+        title: 'Evil */ process.exit(99); /*\nSecondLine',
+      };
+      const hostileTc = {
+        ...getCustTests[0],
+        title: "Quote ' & Newline\nprocess.exit(97);",
+        assertions: [
+          ...getCustTests[0].assertions,
+          { id: 'hostile_asrt', type: 'CUSTOM_UNKNOWN' as never, description: 'Break\nprocess.exit(98); //' },
+        ],
+      };
+      const safeReadable = compileReadablePlaywrightSpec(hostileSpec, [hostileTc], recipes, 'getCustomer');
+      const safeRunner = compileTestCasePlaywrightCode(hostileTc, hostileSpec, recipes[0]);
+      assert.ok(safeReadable.split('const BASE_URL')[0].includes('Evil * / process.exit(99)'), 'JSDoc comment breakout must be neutralized');
+      assert.ok(safeRunner.split('test.describe(')[0].includes('Evil * / process.exit(99)'), 'Runner JSDoc comment breakout must be neutralized');
+      assert.ok(!safeReadable.includes('\nprocess.exit(98)'), 'Single-line comment newline breakout must be neutralized');
+      assert.ok(safeReadable.includes('PATH_ID_EQUALS') || safeReadable.includes('segments.at('), 'PATH_ID_EQUALS must be compiled into executable check');
+      assert.ok(safeReadable.includes('finally'), 'Teardown steps must run inside finally block');
+
       // Execute the downloaded standalone getCustomer.api.spec.ts directly via @playwright/test CLI!
       const specFile = path.join(tmpDir, 'getCustomer.api.spec.ts');
+      const hostileFile = path.join(tmpDir, 'hostile.api.spec.ts');
       const cfgFile = path.join(tmpDir, 'playwright.config.ts');
       fs.writeFileSync(specFile, opText, 'utf-8');
+      fs.writeFileSync(hostileFile, safeReadable, 'utf-8');
       fs.writeFileSync(
         cfgFile,
-        `import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: '.', use: { baseURL: '${targetUrl}' } });\n`,
+        `import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: '.', testMatch: '*.api.spec.ts', use: { baseURL: '${targetUrl}' } });\n`,
         'utf-8',
       );
 
-      const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
       let cliOut = '';
       const exitCode = await new Promise<number>((resolve, reject) => {
         const child = spawn(process.execPath, [cliPath, 'test', '--config', cfgFile], {

@@ -645,7 +645,14 @@ export async function generateExpertImpactAdvisory(
         );
       }
       if (parsed.adaptationTips?.length) {
-        adaptationTips.push(...parsed.adaptationTips);
+        const validOpIds = new Set([
+          ...analysis.diff.modifiedOperations.map((m) => m.operationId),
+          ...analysis.diff.addedOperations.map((a) => a.operationId),
+          ...analysis.diff.removedOperations.map((r) => r.operationId),
+        ]);
+        adaptationTips.push(
+          ...parsed.adaptationTips.filter((tip) => tip && typeof tip.advice === 'string' && validOpIds.has(tip.operationId)),
+        );
       }
       usedAi = true;
     } catch {

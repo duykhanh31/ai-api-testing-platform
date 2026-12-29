@@ -85,6 +85,7 @@ const ISTQB_SAMPLE_SPEC = JSON.stringify({
                 required: ['note', 'channel', 'quantity'],
                 properties: {
                   note: { type: 'string', minLength: 3, maxLength: 20 },
+                  recipientName: { type: 'string', minLength: 2, maxLength: 30 },
                   channel: { type: 'string', enum: ['WEB', 'MOBILE'] },
                   quantity: { type: 'integer', minimum: 1, maximum: 10 },
                 },
@@ -181,13 +182,15 @@ describe('ST-02: Role-Bounded QA SKILL.md Loader & ISTQB Rule Engine', () => {
       assert.equal(matched.title, baseTc.title, `stableId ${baseTc.stableId} shifted to different test!`);
     }
 
-    // Extended ISTQB rules must cover valid string min/max, invalid enum, missing auth 401, and numeric query BVA
+    // Extended ISTQB rules must scope rule IDs by field/query name so multi-field obligations never collapse
     const ruleIds = new Set(extendedTests.map((t) => t.istqbRuleId));
-    assert.ok(ruleIds.has('ISTQB-BVA-STR-VALID-MIN'));
-    assert.ok(ruleIds.has('ISTQB-BVA-STR-VALID-MAX'));
-    assert.ok(ruleIds.has('ISTQB-EP-ENUM-INVALID'));
+    assert.ok(ruleIds.has('ISTQB-BVA-STR-VALID-MIN:note'));
+    assert.ok(ruleIds.has('ISTQB-BVA-STR-VALID-MIN:recipientName'));
+    assert.ok(ruleIds.has('ISTQB-BVA-STR-VALID-MAX:note'));
+    assert.ok(ruleIds.has('ISTQB-EP-ENUM-INVALID:channel'));
     assert.ok(ruleIds.has('ISTQB-DT-AUTH-MISSING'));
-    assert.ok(ruleIds.has('ISTQB-BVA-QRY-NUM-MIN'));
+    assert.ok(ruleIds.has('ISTQB-BVA-QRY-NUM-MIN:priorityScore'));
+    assert.ok(ruleIds.has('ISTQB-BVA-QRY-NUM-MAX:priorityScore'));
     for (const tc of extendedTests) {
       assert.equal(tc.validation?.valid, true, `Extended test ${tc.stableId} (${tc.istqbRuleId}) failed Stage 2 validation: ${JSON.stringify(tc.validation?.issues)}`);
     }
@@ -196,6 +199,10 @@ describe('ST-02: Role-Bounded QA SKILL.md Loader & ISTQB Rule Engine', () => {
     assert.ok(partialCov.overallCoveragePct < 100);
     const fullCov = computeIstqbObligationCoverage(spec, extendedTests, { includeExtendedIstqb: true });
     assert.equal(fullCov.overallCoveragePct, 100);
+    // Deleting one field's extended BVA test must reduce obligation coverage below 100%
+    const missingSecondField = extendedTests.filter((t) => t.istqbRuleId !== 'ISTQB-BVA-STR-VALID-MIN:recipientName');
+    const droppedCov = computeIstqbObligationCoverage(spec, missingSecondField, { includeExtendedIstqb: true });
+    assert.ok(droppedCov.overallCoveragePct < 100, 'Multi-field extended obligations must not collapse into one rule ID');
   });
 
   it('routes AI test generation, recipe refinement, and QA senior review through their respective SKILL.md definitions', async () => {

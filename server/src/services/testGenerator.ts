@@ -1895,7 +1895,7 @@ export function generateSchemaTestCases(
               description: `Valid string at exact minLength=${bf.minLength} on "${bf.name}" is accepted.`,
               category: 'BOUNDARY',
               istqbTechnique: 'BVA',
-              istqbRuleId: 'ISTQB-BVA-STR-VALID-MIN',
+              istqbRuleId: `ISTQB-BVA-STR-VALID-MIN:${bf.name}`,
               setupSteps: baseSetup,
               request: {
                 method: op.method,
@@ -1929,7 +1929,7 @@ export function generateSchemaTestCases(
               description: `Valid string at exact maxLength=${bf.maxLength} on "${bf.name}" is accepted.`,
               category: 'BOUNDARY',
               istqbTechnique: 'BVA',
-              istqbRuleId: 'ISTQB-BVA-STR-VALID-MAX',
+              istqbRuleId: `ISTQB-BVA-STR-VALID-MAX:${bf.name}`,
               setupSteps: baseSetup,
               request: {
                 method: op.method,
@@ -1959,7 +1959,7 @@ export function generateSchemaTestCases(
               description: `Out-of-domain enum value on "${bf.name}" is rejected with 400/422.`,
               category: 'NEGATIVE',
               istqbTechnique: 'EP',
-              istqbRuleId: 'ISTQB-EP-ENUM-INVALID',
+              istqbRuleId: `ISTQB-EP-ENUM-INVALID:${bf.name}`,
               setupSteps: baseSetup,
               request: {
                 method: op.method,
@@ -1985,7 +1985,7 @@ export function generateSchemaTestCases(
               description: `Query parameter "${qp.name}" below minimum=${qp.minimum} is rejected.`,
               category: 'BOUNDARY',
               istqbTechnique: 'BVA',
-              istqbRuleId: 'ISTQB-BVA-QRY-NUM-MIN',
+              istqbRuleId: `ISTQB-BVA-QRY-NUM-MIN:${qp.name}`,
               setupSteps: baseSetup,
               request: {
                 method: op.method,
@@ -2007,7 +2007,7 @@ export function generateSchemaTestCases(
               description: `Query parameter "${qp.name}" above maximum=${qp.maximum} is rejected.`,
               category: 'BOUNDARY',
               istqbTechnique: 'BVA',
-              istqbRuleId: 'ISTQB-BVA-QRY-NUM-MAX',
+              istqbRuleId: `ISTQB-BVA-QRY-NUM-MAX:${qp.name}`,
               setupSteps: baseSetup,
               request: {
                 method: op.method,

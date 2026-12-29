@@ -465,6 +465,46 @@ describe('ST-01: SRS Authoring, Rule-Based RTM Mapping & Fault Catching (+1 VND)
       assert.equal(gapBody.addedCount, 2);
       assert.equal(gapBody.coverageReport.ruleGapCount, 0);
       assert.equal(gapBody.coverageReport.coveredCount, 12);
+
+      // Regenerating schema tests in Tab 2 must preserve synthesized SRS gap tests & requirementIds
+      const regenRes = await fetch(`${apiUrl}/api/specs/${spec.id}/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'SCHEMA_ONLY', includeExtendedIstqb: true }),
+      });
+      assert.equal(regenRes.status, 200);
+      const afterRegenSrs = await fetch(`${apiUrl}/api/specs/${spec.id}/srs`);
+      const afterRegenBody = (await afterRegenSrs.json()) as { coverageReport: SrsCoverageReport };
+      assert.equal(afterRegenBody.coverageReport.ruleGapCount, 0, 'SRS gap tests must survive Studio test regeneration');
+      assert.equal(afterRegenBody.coverageReport.coveredCount, 12);
+
+      // Deleting an earlier POS test and re-synthesizing gap tests must never produce duplicate stableIds
+      const allBeforeDel = store.listTestCases(spec.id);
+      const firstCreateOrderPos = allBeforeDel.find((t) => t.stableId === 'TC-createOrder-POS-001');
+      const srsCreateOrderGap = allBeforeDel.find((t) => t.istqbRuleId?.startsWith('ISTQB-SRS:REQ-MS-008B'));
+      assert.ok(firstCreateOrderPos && srsCreateOrderGap);
+      // Create a second POS test first, then delete POS-001 and the SRS gap test so existingInCat===1 while POS-002 exists
+      store.upsertTestCase({
+        ...firstCreateOrderPos,
+        id: 'tc_manual_pos2',
+        stableId: 'TC-createOrder-POS-002',
+        source: 'MANUAL',
+      });
+      store.deleteTestCase(firstCreateOrderPos.id);
+      store.deleteTestCase(srsCreateOrderGap.id);
+      const gapAgain = await fetch(`${apiUrl}/api/specs/${spec.id}/srs/generate-gap-tests`, { method: 'POST' });
+      assert.equal(gapAgain.status, 200);
+      const afterDelTests = store.listTestCases(spec.id);
+      const stableSet = new Set(afterDelTests.map((t) => t.stableId));
+      assert.equal(stableSet.size, afterDelTests.length, 'stableIds must remain 100% unique after deletions');
+
+      // Empty testCaseIds subset on POST /runs must be rejected with HTTP 400 rather than running full suite
+      const emptyRunRes = await fetch(`${apiUrl}/api/specs/${spec.id}/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ testCaseIds: [] }),
+      });
+      assert.equal(emptyRunRes.status, 400);
     } finally {
       await new Promise<void>((r) => apiServer.close(() => r()));
       store.close();

@@ -505,16 +505,12 @@ function buildPostSetupStep(op: ParsedOperation): ExecutionStep {
   };
 }
 
-export function synthesizeGapTestsFromRtm(
-  spec: SpecRecord,
-  recipes: PrerequisiteRecipe[],
+export function tagTestCasesWithSrsRequirements(
   srs: SrsDocumentRecord,
+  spec: SpecRecord,
   existingTests: TestCase[],
-): { addedTests: TestCase[]; updatedExisting: TestCase[] } {
-  const recipeMap = new Map(recipes.map((r) => [r.operationId, r]));
+): TestCase[] {
   const now = new Date().toISOString();
-
-  // 1. Tag requirementIds onto existing matching baseline tests
   const reqCodesByOp = new Map<string, Set<string>>();
   for (const req of srs.requirements) {
     if (req.ruleChecks && req.ruleChecks.length > 0) continue;
@@ -525,8 +521,7 @@ export function synthesizeGapTestsFromRtm(
       reqCodesByOp.set(op.operationId, set);
     }
   }
-
-  const updatedExisting = existingTests.map((tc) => {
+  return existingTests.map((tc) => {
     const extraCodes = reqCodesByOp.get(tc.operationId);
     if (!extraCodes || extraCodes.size === 0) return tc;
     const mergedIds = Array.from(new Set([...(tc.requirementIds ?? []), ...extraCodes]));
@@ -534,6 +529,19 @@ export function synthesizeGapTestsFromRtm(
       ? tc
       : { ...tc, requirementIds: mergedIds, updatedAt: now };
   });
+}
+
+export function synthesizeGapTestsFromRtm(
+  spec: SpecRecord,
+  recipes: PrerequisiteRecipe[],
+  srs: SrsDocumentRecord,
+  existingTests: TestCase[],
+): { addedTests: TestCase[]; updatedExisting: TestCase[] } {
+  const recipeMap = new Map(recipes.map((r) => [r.operationId, r]));
+  const now = new Date().toISOString();
+
+  // 1. Tag requirementIds onto existing matching baseline tests
+  const updatedExisting = tagTestCasesWithSrsRequirements(srs, spec, existingTests);
 
   // 2. Synthesize executable tests for uncovered SRS ruleChecks
   const addedTests: TestCase[] = [];
@@ -551,10 +559,15 @@ export function synthesizeGapTestsFromRtm(
       if (isRuleCheckSatisfied(check, req.code, opTests)) continue;
 
       const cat = check.category || 'POSITIVE';
-      const existingInCat = allWorking.filter(
-        (t) => t.operationId === op.operationId && t.category === cat,
-      ).length;
-      const stableId = `TC-${op.operationId}-${CAT_SHORT[cat]}-${String(existingInCat + 1).padStart(3, '0')}`;
+      const prefix = `TC-${op.operationId}-${CAT_SHORT[cat]}-`;
+      let maxSeq = 0;
+      for (const t of allWorking) {
+        if (t.stableId.startsWith(prefix)) {
+          const seq = Number.parseInt(t.stableId.slice(prefix.length), 10);
+          if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+        }
+      }
+      const stableId = `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
 
       const baseSetup = recipe ? [...recipe.steps] : [];
       let useRecipeSetup = Boolean(recipe);

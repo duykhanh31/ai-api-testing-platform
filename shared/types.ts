@@ -219,6 +219,7 @@ export interface TestCase {
   lifecycleStatus?: TestLifecycleStatus;
   validation?: ValidationReport;
   operationSchemaHash?: string;
+  omitAuthHeader?: boolean;
   istqbTechnique?: IstqbTechnique;
   istqbRuleId?: string;
   requirementIds?: string[];

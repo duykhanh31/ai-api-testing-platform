@@ -541,9 +541,10 @@ export class PlatformStore {
     operationIds?: string[],
     preserveExistingAi = false,
   ): void {
+    const srsKeep = "AND COALESCE(istqb_rule_id, '') NOT LIKE 'ISTQB-SRS:%'";
     const keepFilter = preserveExistingAi
-      ? "AND source NOT IN ('MANUAL', 'AI', 'HYBRID') AND lifecycle_status != 'APPROVED'"
-      : "AND source != 'MANUAL' AND lifecycle_status != 'APPROVED'";
+      ? `AND source NOT IN ('MANUAL', 'AI', 'HYBRID') AND lifecycle_status != 'APPROVED' ${srsKeep}`
+      : `AND source != 'MANUAL' AND lifecycle_status != 'APPROVED' ${srsKeep}`;
     if (operationIds && operationIds.length > 0) {
       const delStmt = this.db.prepare(
         `DELETE FROM test_cases WHERE spec_id = ? AND operation_id = ? ${keepFilter}`,
@@ -555,16 +556,35 @@ export class PlatformStore {
       this.db.prepare(`DELETE FROM test_cases WHERE spec_id = ? ${keepFilter}`).run(specId);
     }
 
+    const retainedTests = this.listTestCases(specId);
     const protectedStableIds = new Set(
-      this.listTestCases(specId)
-        .filter((t) => t.lifecycleStatus === 'APPROVED' || t.source === 'MANUAL')
+      retainedTests
+        .filter(
+          (t) =>
+            t.lifecycleStatus === 'APPROVED' ||
+            t.source === 'MANUAL' ||
+            Boolean(t.istqbRuleId?.startsWith('ISTQB-SRS:')),
+        )
         .map((t) => t.stableId),
     );
+    const usedStableIds = new Set(retainedTests.map((t) => t.stableId));
 
     for (const tc of testCases) {
       if (protectedStableIds.has(tc.stableId)) {
+        // Keep baseline SCHEMA test IDs untouched unless colliding with a non-SCHEMA/SRS test;
+        // if an AI/HYBRID test collides with a retained SRS gap test, bump its sequence cleanly.
+        const m = (tc.source === 'AI' || tc.source === 'HYBRID')
+          ? tc.stableId.match(/^(TC-.+-[A-Z]{3}-)(\d+)$/)
+          : null;
+        if (!m) continue;
+        let seq = Number.parseInt(m[2], 10) + 1;
+        while (usedStableIds.has(`${m[1]}${String(seq).padStart(3, '0')}`)) seq += 1;
+        const nextStable = `${m[1]}${String(seq).padStart(3, '0')}`;
+        usedStableIds.add(nextStable);
+        this.upsertTestCase({ ...tc, stableId: nextStable });
         continue;
       }
+      usedStableIds.add(tc.stableId);
       this.upsertTestCase(tc);
     }
   }
