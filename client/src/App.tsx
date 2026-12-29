@@ -379,8 +379,10 @@ export function App() {
             lang={lang}
             activeSpec={activeSpec}
             recipes={recipes}
+            testCasesCount={testCases.length}
             urlInput={importUrlInput}
             onUrlInputChange={setImportUrlInput}
+            onTestsChanged={setTestCases}
             onSpecImported={(spec, newRecipes) => {
               setSpecs((prev) => [spec, ...prev.filter((s) => s.id !== spec.id)]);
               setActiveSpecId(spec.id);

@@ -11,7 +11,13 @@ import {
 } from 'lucide-react';
 import { api, type CleanSpec } from '../api';
 import { dict, type Lang } from '../i18n';
-import type { FieldConstraint, ParsedOperation, PrerequisiteRecipe } from '../../../shared/types';
+import type {
+  FieldConstraint,
+  ParsedOperation,
+  PrerequisiteRecipe,
+  TestCase,
+} from '../../../shared/types';
+import { SrsMappingPanel } from './SrsMappingPanel';
 
 const METHOD_COLORS: Record<string, string> = {
   GET: 'bg-blue-100 text-blue-800 border-blue-200',
@@ -25,11 +31,13 @@ interface Props {
   lang: Lang;
   activeSpec: CleanSpec | null;
   recipes: PrerequisiteRecipe[];
+  testCasesCount?: number;
   urlInput: string;
   onUrlInputChange: (val: string) => void;
   onSpecImported: (spec: CleanSpec, recipes: PrerequisiteRecipe[]) => void;
   onSpecUpdated: (spec: CleanSpec) => void;
   onRecipeUpdated: (recipe: PrerequisiteRecipe) => void;
+  onTestsChanged?: (tests: TestCase[]) => void;
   onNavigateToStudio: (operationId?: string) => void;
 }
 
@@ -37,11 +45,13 @@ export function ApiExplorer({
   lang,
   activeSpec,
   recipes,
+  testCasesCount = 0,
   urlInput,
   onUrlInputChange,
   onSpecImported,
   onSpecUpdated,
   onRecipeUpdated,
+  onTestsChanged,
   onNavigateToStudio,
 }: Props) {
   const t = dict[lang];
@@ -316,7 +326,15 @@ export function ApiExplorer({
           <p className="text-xs text-slate-500 mt-1">{t.noSpecDesc}</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <>
+          <SrsMappingPanel
+            lang={lang}
+            activeSpec={activeSpec}
+            testCasesCount={testCasesCount}
+            onTestsChanged={onTestsChanged}
+            onNavigateToStudio={onNavigateToStudio}
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Left Operations List */}
           <aside className="lg:col-span-4 bg-white border border-slate-200 rounded-lg flex flex-col overflow-hidden">
             <div className="p-3 border-b border-slate-200 space-y-2 bg-slate-50">
@@ -685,6 +703,7 @@ export function ApiExplorer({
             )}
           </div>
         </div>
+        </>
       )}
     </div>
   );

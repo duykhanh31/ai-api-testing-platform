@@ -4,10 +4,15 @@ import type {
   BaselineRecord,
   HealSuiteResult,
   ImpactForecast,
+  IstqbCoverageReport,
   MaintenanceAnalysisReport,
   PrerequisiteRecipe,
+  QaExpertImpactAdvisory,
+  QaReviewReport,
   RegressionComparison,
   SpecRecord,
+  SrsCoverageReport,
+  SrsDocumentRecord,
   StepExecutionTrace,
   TestCase,
   TestResultRecord,
@@ -118,6 +123,7 @@ export const api = {
       operationIds?: string[];
       preserveExistingAi?: boolean;
       forceRefreshAi?: boolean;
+      includeExtendedIstqb?: boolean;
     },
   ) =>
     requestJson<{
@@ -128,6 +134,46 @@ export const api = {
     }>(`/api/specs/${specId}/tests/generate`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getSrs: (specId: string) =>
+    requestJson<{ srs: SrsDocumentRecord | null; coverageReport: SrsCoverageReport | null }>(
+      `/api/specs/${specId}/srs`,
+    ),
+
+  importSrs: (
+    specId: string,
+    payload: { rawContent?: string; title?: string; template?: 'minishop' | 'commerce' },
+  ) =>
+    requestJson<{ srs: SrsDocumentRecord; coverageReport: SrsCoverageReport; usedAi: boolean }>(
+      `/api/specs/${specId}/srs`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  approveSrs: (specId: string) =>
+    requestJson<{ srs: SrsDocumentRecord; coverageReport: SrsCoverageReport }>(
+      `/api/specs/${specId}/srs/approve`,
+      { method: 'POST' },
+    ),
+
+  generateSrsGapTests: (specId: string) =>
+    requestJson<{
+      addedCount: number;
+      testCases: TestCase[];
+      coverageReport: SrsCoverageReport;
+    }>(`/api/specs/${specId}/srs/generate-gap-tests`, { method: 'POST' }),
+
+  getIstqbCoverage: (specId: string, extended = true) =>
+    requestJson<{ report: IstqbCoverageReport }>(
+      `/api/specs/${specId}/istqb-coverage?extended=${extended ? 'true' : 'false'}`,
+    ),
+
+  runSeniorReview: (specId: string) =>
+    requestJson<{ review: QaReviewReport }>(`/api/specs/${specId}/tests/senior-review`, {
+      method: 'POST',
     }),
 
   validateTests: (specId: string, autoFix = true) =>
@@ -148,8 +194,15 @@ export const api = {
       },
     ),
 
-  getPlaywrightCode: (testId: string) =>
-    requestJson<{ fileName: string; code: string }>(`/api/tests/${testId}/playwright-code`),
+  getPlaywrightCode: (testId: string, format: 'readable' | 'runner' = 'readable') =>
+    requestJson<{ fileName: string; format: string; code: string }>(
+      `/api/tests/${testId}/playwright-code?format=${format}`,
+    ),
+
+  getOperationPlaywrightCode: (specId: string, operationId: string) =>
+    requestJson<{ fileName: string; operationId: string; testCount: number; code: string }>(
+      `/api/specs/${specId}/operations/${encodeURIComponent(operationId)}/playwright`,
+    ),
 
   createTest: (specId: string, payload: Partial<TestCase>) =>
     requestJson<{ testCase: TestCase }>(`/api/specs/${specId}/tests`, {
@@ -224,6 +277,10 @@ export const api = {
     }),
   runAdaptation: (id: string) =>
     requestJson<{ comparison: RegressionComparison }>(`/api/maintain/forecasts/${id}/run`, { method: 'POST' }),
+  getExpertImpactAdvisory: (id: string) =>
+    requestJson<{ advisory: QaExpertImpactAdvisory }>(`/api/maintain/forecasts/${id}/expert-advisory`, {
+      method: 'POST',
+    }),
 
   listBaselines: (specId?: string) =>
     requestJson<{ baselines: BaselineRecord[] }>(
