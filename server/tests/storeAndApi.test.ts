@@ -25,6 +25,106 @@ it('keeps AI settings in memory and preserves the environment file', () => {
   }
 });
 
+it('persists SRS documents, RTM approval status, and ISTQB/requirement metadata on test cases', () => {
+  const store = new PlatformStore(':memory:');
+  try {
+    store.saveSpec({
+      id: 'spec_srs_test',
+      title: 'Mini Shop Test',
+      versionLabel: 'V1',
+      openApiVersion: '3.1.0',
+      specVersion: '1.0.0',
+      baseUrl: 'http://localhost:3001',
+      operations: [],
+      rawSpec: {},
+      importedAt: '2026-12-29T00:00:00.000Z',
+    });
+
+    store.saveSrsDocument({
+      id: 'srs_001',
+      specId: 'spec_srs_test',
+      title: 'Mini Shop SRS V1',
+      rawContent: '## REQ-MS-001: List Products',
+      mappingStatus: 'DRAFT',
+      requirements: [
+        {
+          id: 'req_1',
+          code: 'REQ-MS-001',
+          title: 'List Products',
+          module: 'Catalog',
+          description: 'Customer lists catalog products.',
+          expectedMethod: 'GET',
+          expectedPathPattern: '/api/v1/products',
+          expectedStatuses: [200, 422],
+          businessRules: ['Sorted by SKU'],
+          priority: 'HIGH',
+        },
+      ],
+      importedAt: '2026-12-29T00:00:00.000Z',
+    });
+
+    const loadedDraft = store.getLatestSrsForSpec('spec_srs_test');
+    assert.ok(loadedDraft);
+    assert.equal(loadedDraft.mappingStatus, 'DRAFT');
+    assert.equal(loadedDraft.requirements[0]?.code, 'REQ-MS-001');
+
+    const sampleReport = {
+      srsId: 'srs_001',
+      specId: 'spec_srs_test',
+      mappingStatus: 'DRAFT' as const,
+      totalRequirements: 1,
+      coveredCount: 1,
+      ruleGapCount: 0,
+      missingApiCount: 0,
+      unmappedApiCount: 0,
+      endpointPresencePct: 100,
+      requirementCoveragePct: 100,
+      rows: [],
+      generatedAt: '2026-12-29T00:01:00.000Z',
+    };
+    store.saveSrsCoverageReport('srs_001', sampleReport);
+    const approved = store.approveSrsMapping('spec_srs_test');
+    assert.ok(approved);
+    assert.equal(approved.srs.mappingStatus, 'APPROVED');
+    assert.equal(approved.coverageReport?.mappingStatus, 'APPROVED');
+
+    store.upsertTestCase({
+      id: 'tc_istqb_1',
+      specId: 'spec_srs_test',
+      stableId: 'TC-listProducts-BVA-001',
+      operationId: 'listProducts',
+      useRecipeSetup: false,
+      title: 'Boundary query check',
+      description: 'Checks max length',
+      category: 'BOUNDARY',
+      variant: 'V1_ORIGINAL',
+      enabled: true,
+      setupSteps: [],
+      request: { method: 'GET', path: '/api/v1/products' },
+      assertions: [{ id: 'a1', type: 'STATUS_CODE', expected: 422, description: '422' }],
+      teardownSteps: [],
+      dependencyFootprint: {
+        targetTouchpoints: { operationId: 'listProducts', method: 'GET', path: '/api/v1/products', sentFields: [], params: [] },
+        setupTouchpoints: [],
+        teardownTouchpoints: [],
+      },
+      source: 'SCHEMA',
+      istqbTechnique: 'BVA',
+      istqbRuleId: 'ISTQB-BVA-QRY',
+      requirementIds: ['REQ-MS-001'],
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    });
+
+    const savedTc = store.getTestCase('tc_istqb_1');
+    assert.equal(savedTc?.istqbTechnique, 'BVA');
+    assert.equal(savedTc?.istqbRuleId, 'ISTQB-BVA-QRY');
+    assert.deepEqual(savedTc?.requirementIds, ['REQ-MS-001']);
+  } finally {
+    store.close();
+  }
+});
+
 const SAMPLE_SPEC = {
   openapi: '3.1.0',
   info: { title: 'Sample Store V1', version: '1.0.0' },

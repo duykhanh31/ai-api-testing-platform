@@ -1,5 +1,12 @@
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type TestCategory = 'POSITIVE' | 'NEGATIVE' | 'BOUNDARY' | 'STATEFUL' | 'SECURITY';
+export type IstqbTechnique = 'EP' | 'BVA' | 'DECISION_TABLE' | 'STATE_TRANSITION' | 'ERROR_GUESSING';
+export type QaSkillRole =
+  | 'qa-srs-mapper'
+  | 'qa-test-data-engineer'
+  | 'qa-testcase-generator'
+  | 'qa-senior-reviewer'
+  | 'qa-expert-impact';
 export type TestVariant = 'V1_ORIGINAL' | 'V2_ADJUSTED';
 export type TestVerdict = 'PASS' | 'FAIL' | 'SETUP_ERROR' | 'INTENTIONAL_INCOMPATIBILITY';
 
@@ -212,6 +219,9 @@ export interface TestCase {
   lifecycleStatus?: TestLifecycleStatus;
   validation?: ValidationReport;
   operationSchemaHash?: string;
+  istqbTechnique?: IstqbTechnique;
+  istqbRuleId?: string;
+  requirementIds?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -438,12 +448,21 @@ export interface RegressionComparisonRow {
   evidence?: string;
 }
 
+export interface ChangeDetectionMetrics {
+  totalChanges: number;
+  detectedChanges: number;
+  missedChanges: number;
+  changeCoveragePct: number;
+  missedDetails: string[];
+}
+
 export interface RegressionComparison {
   forecastId: string;
   targetBaseUrl: string;
   probeRunId: string;
   adaptedRunId?: string;
   generatedAt: string;
+  benchmarkSourceLabel?: string;
   rows: RegressionComparisonRow[];
   accuracy: {
     truePositives: number;
@@ -455,6 +474,7 @@ export interface RegressionComparison {
     recall: number | null;
     f1: number | null;
   };
+  changeMetrics?: ChangeDetectionMetrics;
 }
 
 export interface HealSuiteResult {
@@ -467,4 +487,128 @@ export interface HealSuiteResult {
   validatedCount: number;
   testCases: TestCase[];
   recipes: PrerequisiteRecipe[];
+}
+
+export interface SrsRuleCheckSpec {
+  id: string;
+  description: string;
+  category: TestCategory;
+  istqbTechnique: IstqbTechnique;
+  expectedStatus: number;
+  assertions?: Array<{
+    type: AssertionType;
+    target?: string;
+    expected?: unknown;
+    description: string;
+  }>;
+  postSetupOperationId?: string;
+  requestBodyOverride?: Record<string, unknown>;
+}
+
+export interface SrsRequirement {
+  id: string;
+  code: string;
+  title: string;
+  module: string;
+  description: string;
+  expectedMethod?: HttpMethod;
+  expectedPathPattern?: string;
+  expectedStatuses?: number[];
+  businessRules: string[];
+  ruleChecks?: SrsRuleCheckSpec[];
+  priority: 'HIGH' | 'MEDIUM' | 'LOW';
+}
+
+export type SrsMappingStatus = 'DRAFT' | 'APPROVED';
+export type RtmCoverageStatus = 'COVERED' | 'RULE_GAP' | 'MISSING_API' | 'UNMAPPED_API';
+
+export interface SrsDocumentRecord {
+  id: string;
+  specId: string;
+  title: string;
+  rawContent: string;
+  mappingStatus: SrsMappingStatus;
+  requirements: SrsRequirement[];
+  importedAt: string;
+}
+
+export interface RtmMappingRow {
+  requirementId?: string;
+  requirementCode?: string;
+  requirementTitle?: string;
+  module?: string;
+  operationIds: string[];
+  endpoints: string[];
+  status: RtmCoverageStatus;
+  matchedRules: string[];
+  missingRules: string[];
+  suggestedAction: string;
+  linkedTestStableIds: string[];
+}
+
+export interface SrsCoverageReport {
+  srsId: string;
+  specId: string;
+  mappingStatus: SrsMappingStatus;
+  totalRequirements: number;
+  coveredCount: number;
+  ruleGapCount: number;
+  missingApiCount: number;
+  unmappedApiCount: number;
+  endpointPresencePct: number;
+  requirementCoveragePct: number;
+  rows: RtmMappingRow[];
+  generatedAt: string;
+}
+
+export interface IstqbOperationObligations {
+  operationId: string;
+  method: HttpMethod;
+  path: string;
+  applicableRules: string[];
+  coveredRules: string[];
+  missingRules: string[];
+  totalApplicable: number;
+  totalCovered: number;
+  coveragePct: number;
+  techniqueCounts: Record<IstqbTechnique, number>;
+}
+
+export interface IstqbCoverageReport {
+  specId: string;
+  totalApplicable: number;
+  totalCovered: number;
+  overallCoveragePct: number;
+  techniqueTotals: Record<IstqbTechnique, number>;
+  operations: IstqbOperationObligations[];
+}
+
+export interface QaReviewFinding {
+  severity: 'HIGH' | 'MEDIUM' | 'LOW';
+  ruleCode: string;
+  operationId?: string;
+  testStableId?: string;
+  message: string;
+  suggestion: string;
+}
+
+export interface QaReviewReport {
+  specId: string;
+  scorePct: number;
+  summary: string;
+  findings: QaReviewFinding[];
+  skillRoleUsed: string;
+  usedAi: boolean;
+  reviewedAt: string;
+}
+
+export interface QaExpertImpactAdvisory {
+  forecastId: string;
+  riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  executiveSummary: string;
+  falsePositiveWarnings: string[];
+  adaptationTips: Array<{ operationId: string; advice: string }>;
+  skillRoleUsed: string;
+  usedAi: boolean;
+  generatedAt: string;
 }

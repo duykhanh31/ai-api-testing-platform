@@ -8,9 +8,13 @@ import type {
   BaselineRecord,
   HealSuiteResult,
   ImpactForecast,
+  IstqbTechnique,
   RegressionComparison,
   PrerequisiteRecipe,
   SpecRecord,
+  SrsCoverageReport,
+  SrsDocumentRecord,
+  SrsMappingStatus,
   TestCase,
   TestLifecycleStatus,
   TestResultRecord,
@@ -160,6 +164,9 @@ export class PlatformStore {
         lifecycle_status TEXT NOT NULL DEFAULT 'VALIDATED',
         validation_json TEXT,
         operation_schema_hash TEXT,
+        istqb_technique TEXT,
+        istqb_rule_id TEXT,
+        requirement_ids_json TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (spec_id) REFERENCES specs(id) ON DELETE CASCADE
@@ -232,12 +239,27 @@ export class PlatformStore {
         forecast_id TEXT PRIMARY KEY REFERENCES impact_forecasts(id),
         comparison_json TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS srs_documents (
+        id TEXT PRIMARY KEY,
+        spec_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        raw_content TEXT NOT NULL,
+        mapping_status TEXT NOT NULL DEFAULT 'DRAFT',
+        requirements_json TEXT NOT NULL,
+        coverage_report_json TEXT,
+        imported_at TEXT NOT NULL,
+        FOREIGN KEY (spec_id) REFERENCES specs(id) ON DELETE CASCADE
+      );
     `);
 
     // Non-destructive column migrations for existing platform.sqlite databases
     this.ensureColumn('test_cases', 'lifecycle_status', "TEXT NOT NULL DEFAULT 'VALIDATED'");
     this.ensureColumn('test_cases', 'validation_json', 'TEXT');
     this.ensureColumn('test_cases', 'operation_schema_hash', 'TEXT');
+    this.ensureColumn('test_cases', 'istqb_technique', 'TEXT');
+    this.ensureColumn('test_cases', 'istqb_rule_id', 'TEXT');
+    this.ensureColumn('test_cases', 'requirement_ids_json', 'TEXT');
     this.ensureColumn('test_runs', 'execution_engine', "TEXT NOT NULL DEFAULT 'IN_PROCESS'");
     this.ensureColumn('test_runs', 'execution_inputs_json', 'TEXT');
     this.ensureColumn('test_runs', 'playwright_report_path', 'TEXT');
@@ -572,8 +594,9 @@ export class PlatformStore {
         title, description, category, variant, enabled,
         setup_steps_json, request_json, assertions_json, teardown_steps_json,
         dependency_footprint_json, source, lifecycle_status, validation_json,
-        operation_schema_hash, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        operation_schema_hash, istqb_technique, istqb_rule_id, requirement_ids_json,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         stable_id = excluded.stable_id,
         operation_id = excluded.operation_id,
@@ -593,6 +616,9 @@ export class PlatformStore {
         lifecycle_status = excluded.lifecycle_status,
         validation_json = excluded.validation_json,
         operation_schema_hash = excluded.operation_schema_hash,
+        istqb_technique = excluded.istqb_technique,
+        istqb_rule_id = excluded.istqb_rule_id,
+        requirement_ids_json = excluded.requirement_ids_json,
         updated_at = excluded.updated_at
     `);
     stmt.run(
@@ -616,6 +642,9 @@ export class PlatformStore {
       tc.lifecycleStatus ?? 'VALIDATED',
       tc.validation ? JSON.stringify(tc.validation) : null,
       tc.operationSchemaHash ?? null,
+      tc.istqbTechnique ?? null,
+      tc.istqbRuleId ?? null,
+      tc.requirementIds?.length ? JSON.stringify(tc.requirementIds) : null,
       tc.createdAt,
       tc.updatedAt,
     );
@@ -665,6 +694,9 @@ export class PlatformStore {
         lifecycleStatus: item.lifecycleStatus || prev?.lifecycleStatus || 'VALIDATED',
         validation: item.validation || prev?.validation,
         operationSchemaHash: item.operationSchemaHash || prev?.operationSchemaHash,
+        istqbTechnique: item.istqbTechnique || prev?.istqbTechnique,
+        istqbRuleId: item.istqbRuleId || prev?.istqbRuleId,
+        requirementIds: item.requirementIds || prev?.requirementIds,
         createdAt: prev ? prev.createdAt : item.createdAt || now,
         updatedAt: now,
       };
@@ -696,9 +728,83 @@ export class PlatformStore {
       lifecycleStatus: (r.lifecycle_status ? String(r.lifecycle_status) : 'VALIDATED') as TestLifecycleStatus,
       validation: r.validation_json ? (JSON.parse(String(r.validation_json)) as ValidationReport) : undefined,
       operationSchemaHash: r.operation_schema_hash ? String(r.operation_schema_hash) : undefined,
+      istqbTechnique: r.istqb_technique ? (String(r.istqb_technique) as IstqbTechnique) : undefined,
+      istqbRuleId: r.istqb_rule_id ? String(r.istqb_rule_id) : undefined,
+      requirementIds: r.requirement_ids_json ? (JSON.parse(String(r.requirement_ids_json)) as string[]) : undefined,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     };
+  }
+
+  // SRS Documents & Requirements Traceability Matrix (Table #10)
+  saveSrsDocument(doc: SrsDocumentRecord, coverageReport?: SrsCoverageReport): void {
+    this.db
+      .prepare(`
+        INSERT INTO srs_documents (
+          id, spec_id, title, raw_content, mapping_status,
+          requirements_json, coverage_report_json, imported_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          raw_content = excluded.raw_content,
+          mapping_status = excluded.mapping_status,
+          requirements_json = excluded.requirements_json,
+          coverage_report_json = COALESCE(excluded.coverage_report_json, srs_documents.coverage_report_json),
+          imported_at = excluded.imported_at
+      `)
+      .run(
+        doc.id,
+        doc.specId,
+        doc.title,
+        doc.rawContent,
+        doc.mappingStatus ?? 'DRAFT',
+        JSON.stringify(doc.requirements),
+        coverageReport ? JSON.stringify(coverageReport) : null,
+        doc.importedAt,
+      );
+  }
+
+  getSrsBundleForSpec(specId: string): { srs: SrsDocumentRecord; coverageReport?: SrsCoverageReport } | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM srs_documents WHERE spec_id = ? ORDER BY imported_at DESC LIMIT 1')
+      .get(specId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    const mappingStatus = (row.mapping_status === 'APPROVED' ? 'APPROVED' : 'DRAFT') as SrsMappingStatus;
+    const srs: SrsDocumentRecord = {
+      id: String(row.id),
+      specId: String(row.spec_id),
+      title: String(row.title),
+      rawContent: String(row.raw_content),
+      mappingStatus,
+      requirements: JSON.parse(String(row.requirements_json)),
+      importedAt: String(row.imported_at),
+    };
+    const coverageReport = row.coverage_report_json
+      ? ({ ...(JSON.parse(String(row.coverage_report_json)) as SrsCoverageReport), mappingStatus } as SrsCoverageReport)
+      : undefined;
+    return { srs, coverageReport };
+  }
+
+  getLatestSrsForSpec(specId: string): SrsDocumentRecord | undefined {
+    return this.getSrsBundleForSpec(specId)?.srs;
+  }
+
+  saveSrsCoverageReport(srsId: string, report: SrsCoverageReport): void {
+    this.db
+      .prepare('UPDATE srs_documents SET coverage_report_json = ?, mapping_status = ? WHERE id = ?')
+      .run(JSON.stringify(report), report.mappingStatus ?? 'DRAFT', srsId);
+  }
+
+  approveSrsMapping(specId: string): { srs: SrsDocumentRecord; coverageReport?: SrsCoverageReport } | undefined {
+    const bundle = this.getSrsBundleForSpec(specId);
+    if (!bundle) return undefined;
+    const nextReport = bundle.coverageReport
+      ? { ...bundle.coverageReport, mappingStatus: 'APPROVED' as const }
+      : undefined;
+    this.db
+      .prepare('UPDATE srs_documents SET mapping_status = ?, coverage_report_json = ? WHERE id = ?')
+      .run('APPROVED', nextReport ? JSON.stringify(nextReport) : null, bundle.srs.id);
+    return this.getSrsBundleForSpec(specId);
   }
 
   // Test Runs & Results
