@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { GitCompare, Lock, Play } from 'lucide-react';
+import { GitCompare, Lock, Play, Sparkles } from 'lucide-react';
 import { api, specLabel, type CleanSpec, type ForecastDetail } from '../api';
-import type { Lang } from '../i18n';
-import type { BaselineRecord, ImpactForecast, MaintenanceAnalysisReport, RegressionOutcome, TestCase } from '../../../shared/types';
+import { dict, type Lang } from '../i18n';
+import type {
+  BaselineRecord,
+  ImpactForecast,
+  MaintenanceAnalysisReport,
+  QaExpertImpactAdvisory,
+  RegressionOutcome,
+  TestCase,
+} from '../../../shared/types';
 
 const copy = {
   en: {
@@ -85,6 +92,7 @@ interface Props {
 
 export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Props) {
   const t = copy[lang];
+  const g = dict[lang];
   const [baselineId, setBaselineId] = useState('');
   const [targetId, setTargetId] = useState('');
   const [analysis, setAnalysis] = useState<MaintenanceAnalysisReport>();
@@ -92,6 +100,7 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
   const [notes, setNotes] = useState('');
   const [forecasts, setForecasts] = useState<ImpactForecast[]>([]);
   const [detail, setDetail] = useState<ForecastDetail>();
+  const [advisory, setAdvisory] = useState<QaExpertImpactAdvisory | null>(null);
   const [targetUrl, setTargetUrl] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('ALL');
@@ -145,10 +154,12 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
   const openForecast = (id: string) => withAction(async () => {
     if (!id) {
       setDetail(undefined);
+      setAdvisory(null);
       return;
     }
     const data = await api.getForecast(id);
     setDetail(data);
+    setAdvisory(null);
     setTargetUrl(data.comparison?.targetBaseUrl ?? data.forecast.targetBaseUrl);
     setFilter('ALL');
     setQuery('');
@@ -158,8 +169,10 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
   const pct = (value: number | null) => value === null ? '—' : (value * 100).toFixed(1) + '%';
   const score = comparison?.accuracy;
   const compareRows = comparison?.rows.filter((row) => {
+    if (filter === 'TP') return row.forecastImpact && row.observedImpact === true;
     if (filter === 'FP') return row.forecastImpact && row.observedImpact === false;
     if (filter === 'FN') return !row.forecastImpact && row.observedImpact === true;
+    if (filter === 'TN') return !row.forecastImpact && row.observedImpact === false;
     if (filter === 'UNKNOWN') return row.observedImpact === null && !row.outcome.startsWith('NEW_ENDPOINT');
     return true;
   }) ?? [];
@@ -367,18 +380,166 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
 
       {comparison && score && <section className={card}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-semibold">{t.outcome}</h2>
-          <div className="flex gap-3 text-xs">{['html', 'json', 'md'].map((format) =>
-            <a key={format} className={link} href={endpoint + '/report?format=' + format}>{format.toUpperCase()}</a>)}</div>
+          <div>
+            <h2 className="font-semibold">{t.outcome}</h2>
+            <p className="text-xs text-slate-500">
+              Source: <strong>{comparison.benchmarkSourceLabel ?? `${forecast?.baseTitle} → ${forecast?.targetTitle}`}</strong> · Target: <code>{comparison.targetBaseUrl}</code>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            {forecast && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void withAction(async () => {
+                  const res = await api.getExpertImpactAdvisory(forecast.id);
+                  setAdvisory(res.advisory);
+                })}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {g.expertAdvisoryBtn}
+              </button>
+            )}
+            {['html', 'json', 'md'].map((format) =>
+              <a key={format} className={link} href={endpoint + '/report?format=' + format}>{format.toUpperCase()}</a>)}
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {[
-            ['Precision', pct(score.precision)], ['Recall', pct(score.recall)], ['F1', pct(score.f1)],
-            [t.fp, score.falsePositives], [t.fn, score.falseNegatives], [t.unknown, score.unverified],
-          ].map(([label, value]) => <div key={label} className="rounded-md border border-slate-200 bg-slate-50 p-3">
-            <div className="text-xs text-slate-600">{label}</div><div className="text-xl font-semibold tabular-nums">{value}</div>
-          </div>)}
+
+        {/* Tier 1: Contract Change-Level Detection Coverage (Missed Changes Rubric Metric) */}
+        {comparison.changeMetrics && (
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+              {g.changeLevelHeading}
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-sm">
+              <span>
+                {g.changesCoveredLabel}:{' '}
+                <strong className="text-emerald-800">
+                  {comparison.changeMetrics.detectedChanges}/{comparison.changeMetrics.totalChanges} ({comparison.changeMetrics.changeCoveragePct}%)
+                </strong>
+              </span>
+              <span
+                className={`px-2 py-0.5 text-xs font-bold rounded border ${
+                  comparison.changeMetrics.missedChanges === 0
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : 'bg-rose-100 text-rose-800 border-rose-200'
+                }`}
+              >
+                {g.missedChangesLabel}: {comparison.changeMetrics.missedChanges}
+              </span>
+            </div>
+            {comparison.changeMetrics.missedDetails.length > 0 && (
+              <ul className="list-disc list-inside text-xs text-rose-800">
+                {comparison.changeMetrics.missedDetails.map((d, i) => <li key={i}>{d}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {/* Tier 2: 2x2 Confusion Matrix + Substituted Precision / Recall / F1 Formulas */}
+        <div className="space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+            {g.testLevelHeading}
+          </div>
+
+          {/* Live Substituted Formula Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-md border border-blue-200 bg-blue-50/60 p-3">
+              <div className="text-xs font-semibold text-blue-900">Precision = TP / (TP + FP)</div>
+              <div className="text-2xl font-bold tabular-nums text-blue-950 mt-0.5">{pct(score.precision)}</div>
+              <div className="text-xs font-mono text-blue-800 mt-0.5">
+                = {score.truePositives} / ({score.truePositives} + {score.falsePositives}) ={' '}
+                {score.truePositives + score.falsePositives > 0
+                  ? `${score.truePositives}/${score.truePositives + score.falsePositives}`
+                  : 'N/A (0/0)'}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-emerald-200 bg-emerald-50/60 p-3">
+              <div className="text-xs font-semibold text-emerald-900">Recall = TP / (TP + FN)</div>
+              <div className="text-2xl font-bold tabular-nums text-emerald-950 mt-0.5">{pct(score.recall)}</div>
+              <div className="text-xs font-mono text-emerald-800 mt-0.5">
+                = {score.truePositives} / ({score.truePositives} + {score.falseNegatives}) ={' '}
+                {score.truePositives + score.falseNegatives > 0
+                  ? `${score.truePositives}/${score.truePositives + score.falseNegatives}`
+                  : 'N/A (0/0)'}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-indigo-200 bg-indigo-50/60 p-3">
+              <div className="text-xs font-semibold text-indigo-900">F1 = 2·TP / (2·TP + FP + FN)</div>
+              <div className="text-2xl font-bold tabular-nums text-indigo-950 mt-0.5">{pct(score.f1)}</div>
+              <div className="text-xs font-mono text-indigo-800 mt-0.5">
+                = {2 * score.truePositives} / ({2 * score.truePositives} + {score.falsePositives} + {score.falseNegatives}) ={' '}
+                {2 * score.truePositives + score.falsePositives + score.falseNegatives > 0
+                  ? `${2 * score.truePositives}/${2 * score.truePositives + score.falsePositives + score.falseNegatives}`
+                  : 'N/A (0/0)'}
+              </div>
+            </div>
+          </div>
+
+          {/* Click-to-Filter 5-Bucket Confusion Matrix */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {(
+              [
+                ['TP', 'TP (True Positive)', score.truePositives, 'Forecast Impacted · Probe Impacted'],
+                ['FP', `FP (${t.fp})`, score.falsePositives, 'Forecast Impacted · Probe Passed'],
+                ['FN', `FN (${t.fn})`, score.falseNegatives, 'Forecast Safe · Probe Broken'],
+                ['TN', 'TN (True Negative)', score.trueNegatives, 'Forecast Safe · Probe Passed'],
+                ['UNKNOWN', t.unknown, score.unverified, 'Server 500 / Non-PASS Baseline'],
+              ] as const
+            ).map(([code, label, val, desc]) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setFilter((prev) => (prev === code ? 'ALL' : code))}
+                className={`text-left rounded-md border p-2.5 cursor-pointer transition-colors ${
+                  filter === code
+                    ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-600'
+                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-700">{label}</div>
+                <div className="text-xl font-bold tabular-nums text-slate-900">{val}</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">{desc}</div>
+              </button>
+            ))}
+          </div>
         </div>
+
+        {/* QA Expert Impact Advisory Panel (SKILL: qa-expert-impact) */}
+        {advisory && (
+          <div className="rounded-md border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-indigo-950 flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-indigo-700" />
+                <span>SKILL: {advisory.skillRoleUsed} • Risk Level: {advisory.riskLevel}</span>
+              </div>
+              <button type="button" onClick={() => setAdvisory(null)} className="text-slate-600 hover:underline cursor-pointer">
+                Dismiss
+              </button>
+            </div>
+            <p className="text-slate-800 font-medium">{advisory.executiveSummary}</p>
+            <div className="grid gap-2 md:grid-cols-2">
+              <div className="bg-white border border-indigo-100 rounded p-2.5 space-y-1">
+                <div className="font-semibold text-amber-900">False Positive & Bound-Tightening Insights:</div>
+                <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-700">
+                  {advisory.falsePositiveWarnings.map((w, i) => <li key={i}>{w}</li>)}
+                </ul>
+              </div>
+              <div className="bg-white border border-indigo-100 rounded p-2.5 space-y-1">
+                <div className="font-semibold text-indigo-900">V2 Adaptation Recommendations:</div>
+                <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-700">
+                  {advisory.adaptationTips.map((tip, i) => (
+                    <li key={i}><code>{tip.operationId}</code>: {tip.advice}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
           <p>{t.percentNote}</p>
           <div className="flex flex-wrap gap-3">
@@ -392,8 +553,12 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
         </div>
         <label className="block max-w-xs text-xs font-medium">{t.compareFilter}
           <select className={control} value={filter} onChange={(event) => setFilter(event.target.value)}>
-            <option value="ALL">{t.every}</option><option value="FP">{t.fp}</option>
-            <option value="FN">{t.fn}</option><option value="UNKNOWN">{t.unknown}</option>
+            <option value="ALL">{t.every}</option>
+            <option value="TP">TP (True Positives)</option>
+            <option value="FP">FP ({t.fp})</option>
+            <option value="FN">FN ({t.fn})</option>
+            <option value="TN">TN (True Negatives)</option>
+            <option value="UNKNOWN">{t.unknown}</option>
           </select>
         </label>
         <div className="max-h-96 overflow-auto rounded-md border border-slate-200">

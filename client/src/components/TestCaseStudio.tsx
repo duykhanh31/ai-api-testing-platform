@@ -12,13 +12,18 @@ import {
   Lock,
   Copy,
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCheck,
 } from 'lucide-react';
 import { api, type CleanSpec } from '../api';
 import { dict, type Lang } from '../i18n';
 import type {
   AssertionType,
   HttpMethod,
+  IstqbCoverageReport,
   PrerequisiteRecipe,
+  QaReviewReport,
   TestAssertion,
   TestCase,
   TestCategory,
@@ -83,15 +88,23 @@ export function TestCaseStudio({
   const t = dict[lang];
   const [genMode, setGenMode] = useState<'HYBRID' | 'SCHEMA_ONLY' | 'AI_ONLY'>('HYBRID');
   const [preserveExistingAi, setPreserveExistingAi] = useState<boolean>(false);
+  const [includeExtendedIstqb, setIncludeExtendedIstqb] = useState<boolean>(true);
   const [opScope, setOpScope] = useState<string>('ALL');
   const [catFilter, setCatFilter] = useState<'ALL' | TestCategory>('ALL');
+  const [perOpCatFilter, setPerOpCatFilter] = useState<Record<string, 'ALL' | TestCategory>>({});
+  const [expandedOps, setExpandedOps] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [generating, setGenerating] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [istqbReport, setIstqbReport] = useState<IstqbCoverageReport | null>(null);
+  const [seniorReview, setSeniorReview] = useState<QaReviewReport | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<'FORM' | 'JSON' | 'PLAYWRIGHT'>('FORM');
+  const [pwFormat, setPwFormat] = useState<'readable' | 'runner'>('readable');
   const [playwrightCode, setPlaywrightCode] = useState('');
   const [playwrightFileName, setPlaywrightFileName] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
@@ -111,8 +124,35 @@ export function TestCaseStudio({
   useEffect(() => {
     if (initialOperationFilter) {
       setOpScope(initialOperationFilter);
+      if (initialOperationFilter !== 'ALL') {
+        setExpandedOps((prev) => ({ ...prev, [initialOperationFilter]: true }));
+      }
     }
   }, [initialOperationFilter]);
+
+  useEffect(() => {
+    if (!activeSpec) return;
+    const initExpanded: Record<string, boolean> = {};
+    for (const op of activeSpec.operations) initExpanded[op.operationId] = true;
+    setExpandedOps(initExpanded);
+    setSeniorReview(null);
+  }, [activeSpec?.id]);
+
+  useEffect(() => {
+    if (!activeSpec) return;
+    let cancelled = false;
+    api
+      .getIstqbCoverage(activeSpec.id, includeExtendedIstqb)
+      .then((res) => {
+        if (!cancelled) setIstqbReport(res.report);
+      })
+      .catch(() => {
+        if (!cancelled) setIstqbReport(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSpec?.id, testCases.length, includeExtendedIstqb]);
 
   useEffect(() => {
     if (testCases.length > 0 && (!selectedId || !testCases.some((t) => t.id === selectedId))) {
@@ -145,7 +185,7 @@ export function TestCaseStudio({
     if (editorMode === 'PLAYWRIGHT' && selectedTest) {
       setPlaywrightCode('// Compiling Playwright API spec...');
       api
-        .getPlaywrightCode(selectedTest.id)
+        .getPlaywrightCode(selectedTest.id, pwFormat)
         .then((res) => {
           setPlaywrightCode(res.code);
           setPlaywrightFileName(res.fileName);
@@ -154,7 +194,7 @@ export function TestCaseStudio({
           setPlaywrightCode(`// Failed to compile Playwright code: ${err instanceof Error ? err.message : String(err)}`);
         });
     }
-  }, [editorMode, selectedTest?.id, selectedTest?.updatedAt]);
+  }, [editorMode, pwFormat, selectedTest?.id, selectedTest?.updatedAt]);
 
   if (!activeSpec) {
     return (
@@ -179,6 +219,7 @@ export function TestCaseStudio({
         mode: genMode,
         operationIds: opScope === 'ALL' ? undefined : [opScope],
         preserveExistingAi,
+        includeExtendedIstqb,
       });
       onTestsChanged(res.testCases);
       if (res.recipes && onRecipesChanged) {
@@ -218,6 +259,19 @@ export function TestCaseStudio({
       setBanner(`Approved & locked ${res.approvedCount} validated test cases (protected from AI regeneration drift).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSeniorReview = async () => {
+    setReviewing(true);
+    setError(null);
+    try {
+      const res = await api.runSeniorReview(activeSpec.id);
+      setSeniorReview(res.review);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReviewing(false);
     }
   };
 
@@ -378,6 +432,18 @@ export function TestCaseStudio({
               <option value="AI_ONLY">{t.modeAi}</option>
             </select>
 
+            {genMode !== 'AI_ONLY' && (
+              <label className="inline-flex items-center gap-1.5 px-2 py-1 text-xs text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-md cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeExtendedIstqb}
+                  onChange={(e) => setIncludeExtendedIstqb(e.target.checked)}
+                  className="rounded border-indigo-300"
+                />
+                <span className="font-medium">{t.extendedIstqbLabel}</span>
+              </label>
+            )}
+
             {genMode !== 'SCHEMA_ONLY' && (
               <label className="inline-flex items-center gap-1.5 px-2 py-1 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-md cursor-pointer select-none">
                 <input
@@ -418,6 +484,16 @@ export function TestCaseStudio({
             >
               <Lock className="w-3.5 h-3.5" />
               {t.approveSuiteBtn}
+            </button>
+
+            <button
+              type="button"
+              disabled={reviewing || testCases.length === 0}
+              onClick={handleSeniorReview}
+              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold rounded-md flex items-center gap-1 cursor-pointer"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              {reviewing ? t.reviewingBtn : t.seniorReviewBtn}
             </button>
 
             <button
@@ -469,6 +545,57 @@ export function TestCaseStudio({
             {error}
           </div>
         )}
+
+        {istqbReport && testCases.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded px-3 py-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-800">
+                ISTQB Obligation Coverage: {istqbReport.totalCovered}/{istqbReport.totalApplicable} ({istqbReport.overallCoveragePct}%)
+              </span>
+              <span className="text-slate-500">•</span>
+              {(['EP', 'BVA', 'DECISION_TABLE', 'STATE_TRANSITION', 'ERROR_GUESSING'] as const).map((tk) => (
+                <span key={tk} className="px-1.5 py-0.5 bg-white border border-slate-200 rounded font-mono text-slate-700">
+                  {tk}: <strong>{istqbReport.techniqueTotals[tk]}</strong>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {seniorReview && (
+          <div className="bg-amber-50/70 border border-amber-200 rounded-md p-3 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-amber-950 flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-amber-700" />
+                <span>SKILL: {seniorReview.skillRoleUsed} • Quality Score: {seniorReview.scorePct}/100</span>
+                <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-100 border border-amber-300">
+                  {seniorReview.usedAi ? 'AI + Rule Rubric' : 'Deterministic Rubric'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSeniorReview(null)}
+                className="text-[11px] text-slate-600 hover:underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+            <p className="text-slate-800">{seniorReview.summary}</p>
+            {seniorReview.findings.length > 0 && (
+              <ul className="space-y-1 max-h-40 overflow-y-auto">
+                {seniorReview.findings.map((f, idx) => (
+                  <li key={idx} className="bg-white border border-amber-200 rounded px-2.5 py-1.5 text-[11px]">
+                    <span className={`font-bold mr-1.5 ${f.severity === 'HIGH' ? 'text-rose-700' : 'text-amber-800'}`}>
+                      [{f.severity} · {f.ruleCode}]
+                    </span>
+                    <span className="text-slate-800">{f.message}</span>
+                    <div className="text-slate-500 mt-0.5">→ {f.suggestion}</div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </section>
 
       {testCases.length === 0 ? (
@@ -507,76 +634,224 @@ export function TestCaseStudio({
                 className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded bg-white"
               />
 
-              <div className="flex flex-wrap gap-1">
-                {(['ALL', 'POSITIVE', 'NEGATIVE', 'BOUNDARY', 'STATEFUL', 'SECURITY'] as const).map((cat) => (
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <div className="flex flex-wrap gap-1">
+                  {(['ALL', 'POSITIVE', 'NEGATIVE', 'BOUNDARY', 'STATEFUL', 'SECURITY'] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCatFilter(cat)}
+                      className={`px-2 py-0.5 text-[11px] font-semibold rounded cursor-pointer ${
+                        catFilter === cat
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-1 text-[10px]">
                   <button
-                    key={cat}
                     type="button"
-                    onClick={() => setCatFilter(cat)}
-                    className={`px-2 py-0.5 text-[11px] font-semibold rounded cursor-pointer ${
-                      catFilter === cat
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
+                    onClick={() => {
+                      const all: Record<string, boolean> = {};
+                      for (const o of activeSpec.operations) all[o.operationId] = true;
+                      setExpandedOps(all);
+                    }}
+                    className="text-blue-700 hover:underline cursor-pointer"
                   >
-                    {cat}
+                    {t.expandAllApis}
                   </button>
-                ))}
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedOps({})}
+                    className="text-slate-600 hover:underline cursor-pointer"
+                  >
+                    {t.collapseAllApis}
+                  </button>
+                </div>
               </div>
             </div>
 
-            <ul role="list" className="divide-y divide-slate-100 max-h-[680px] overflow-y-auto">
-              {filteredTests.map((tc) => {
-                const isSelected = tc.id === selectedId;
-                return (
-                  <li
-                    key={tc.id}
-                    className={`px-3 py-2.5 flex items-start gap-2.5 ${
-                      isSelected ? 'bg-blue-50/80 border-l-4 border-blue-600' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      aria-label={`Enable ${tc.stableId}`}
-                      checked={tc.enabled}
-                      onChange={() => handleToggleEnabled(tc)}
-                      className="mt-1 cursor-pointer"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(tc.id)}
-                      className="flex-1 text-left min-w-0 cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <code className="text-[11px] font-bold text-blue-800">{tc.stableId}</code>
-                        <div className="flex items-center gap-1">
-                          <span
-                            className={`px-1.5 py-0.5 text-[9px] font-bold rounded border ${
-                              LIFECYCLE_BADGES[tc.lifecycleStatus || 'VALIDATED'] || LIFECYCLE_BADGES.VALIDATED
-                            }`}
-                          >
-                            {tc.validation && !tc.validation.valid
-                              ? 'INVALID'
-                              : tc.lifecycleStatus || 'VALIDATED'}
+            {/* Grouped by API Operation Accordion with Per-API Category Filters */}
+            <div className="divide-y divide-slate-200 max-h-[680px] overflow-y-auto">
+              {activeSpec.operations
+                .filter((op) => opScope === 'ALL' || op.operationId === opScope)
+                .map((op) => {
+                  const opAllFiltered = filteredTests.filter((tc) => tc.operationId === op.operationId);
+                  if (opAllFiltered.length === 0 && search.trim()) return null;
+                  const localCat = perOpCatFilter[op.operationId] ?? 'ALL';
+                  const opShownTests =
+                    localCat === 'ALL'
+                      ? opAllFiltered
+                      : opAllFiltered.filter((tc) => tc.category === localCat);
+                  const isOpen = expandedOps[op.operationId] !== false;
+                  const opCov = istqbReport?.operations.find((o) => o.operationId === op.operationId);
+
+                  return (
+                    <div key={op.operationId} className="bg-white">
+                      <div className="px-3 py-2 bg-slate-50/90 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedOps((prev) => ({ ...prev, [op.operationId]: !isOpen }))
+                          }
+                          className="flex items-center gap-1.5 text-left min-w-0 flex-1 cursor-pointer"
+                        >
+                          {isOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          )}
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono rounded bg-slate-800 text-white shrink-0">
+                            {op.method}
                           </span>
-                          <span
-                            className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${CAT_BADGES[tc.category]}`}
-                          >
-                            {tc.category}
+                          <span className="text-xs font-mono font-semibold text-slate-900 truncate">
+                            {op.path}
                           </span>
+                          <span className="text-[11px] text-slate-500 shrink-0">
+                            ({opAllFiltered.length})
+                          </span>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {opCov && (
+                            <span
+                              title={`ISTQB Rules Covered: ${opCov.totalCovered}/${opCov.totalApplicable}`}
+                              className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${
+                                opCov.coveragePct >= 100
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                              }`}
+                            >
+                              ISTQB {opCov.totalCovered}/{opCov.totalApplicable}
+                            </span>
+                          )}
+                          {opAllFiltered.length > 0 && (
+                            <>
+                              <a
+                                href={`/api/specs/${activeSpec.id}/operations/${encodeURIComponent(op.operationId)}/playwright?download=1`}
+                                title={t.downloadApiSpec}
+                                className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded flex items-center gap-0.5"
+                              >
+                                <Download className="w-2.5 h-2.5" />
+                                .spec
+                              </a>
+                              <button
+                                type="button"
+                                title={`Run ${op.operationId}`}
+                                onClick={() => onRunSubset(opShownTests.map((tc) => tc.id))}
+                                className="p-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                              >
+                                <Play className="w-2.5 h-2.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
-                      <div className="text-xs font-medium text-slate-900 mt-0.5 truncate">
-                        {tc.title}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                        {tc.request.method} {tc.request.path}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+
+                      {isOpen && (
+                        <div>
+                          {/* Per-API Category Filter Bar */}
+                          <div className="px-3 py-1.5 bg-slate-50/40 border-t border-b border-slate-100 flex flex-wrap gap-1">
+                            {(['ALL', 'POSITIVE', 'NEGATIVE', 'BOUNDARY', 'STATEFUL', 'SECURITY'] as const).map(
+                              (cat) => {
+                                const cnt =
+                                  cat === 'ALL'
+                                    ? opAllFiltered.length
+                                    : opAllFiltered.filter((tc) => tc.category === cat).length;
+                                if (cat !== 'ALL' && cnt === 0) return null;
+                                const active = localCat === cat;
+                                return (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    onClick={() =>
+                                      setPerOpCatFilter((prev) => ({ ...prev, [op.operationId]: cat }))
+                                    }
+                                    className={`px-1.5 py-0.5 text-[10px] font-semibold rounded cursor-pointer ${
+                                      active
+                                        ? 'bg-blue-600 text-white'
+                                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {cat} ({cnt})
+                                  </button>
+                                );
+                              },
+                            )}
+                          </div>
+
+                          <ul role="list" className="divide-y divide-slate-100">
+                            {opShownTests.map((tc) => {
+                              const isSelected = tc.id === selectedId;
+                              return (
+                                <li
+                                  key={tc.id}
+                                  className={`px-3 py-2 flex items-start gap-2.5 ${
+                                    isSelected ? 'bg-blue-50/80 border-l-4 border-blue-600' : 'hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Enable ${tc.stableId}`}
+                                    checked={tc.enabled}
+                                    onChange={() => handleToggleEnabled(tc)}
+                                    className="mt-1 cursor-pointer"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedId(tc.id)}
+                                    className="flex-1 text-left min-w-0 cursor-pointer"
+                                  >
+                                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                                      <code className="text-[11px] font-bold text-blue-800">{tc.stableId}</code>
+                                      <div className="flex items-center gap-1 flex-wrap">
+                                        {tc.istqbTechnique && (
+                                          <span className="px-1 py-0.5 text-[9px] font-mono font-bold rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                            {tc.istqbTechnique}
+                                          </span>
+                                        )}
+                                        {tc.requirementIds?.map((reqCode) => (
+                                          <span
+                                            key={reqCode}
+                                            className="px-1 py-0.5 text-[9px] font-mono font-bold rounded bg-indigo-50 text-indigo-800 border border-indigo-200"
+                                          >
+                                            {reqCode}
+                                          </span>
+                                        ))}
+                                        <span
+                                          className={`px-1.5 py-0.5 text-[9px] font-bold rounded border ${
+                                            LIFECYCLE_BADGES[tc.lifecycleStatus || 'VALIDATED'] || LIFECYCLE_BADGES.VALIDATED
+                                          }`}
+                                        >
+                                          {tc.validation && !tc.validation.valid
+                                            ? 'INVALID'
+                                            : tc.lifecycleStatus || 'VALIDATED'}
+                                        </span>
+                                        <span
+                                          className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${CAT_BADGES[tc.category]}`}
+                                        >
+                                          {tc.category}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <div className="text-xs font-medium text-slate-900 mt-0.5 truncate">
+                                      {tc.title}
+                                    </div>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
           </aside>
 
           {/* Right Visual Form + Raw JSON Editor */}
@@ -671,16 +946,50 @@ export function TestCaseStudio({
 
                 {editorMode === 'PLAYWRIGHT' ? (
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <code className="text-slate-600 font-mono">{playwrightFileName || `${selectedTest.operationId}.api.spec.ts`}</code>
-                      <button
-                        type="button"
-                        onClick={handleCopyPlaywrightCode}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium rounded flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        {copiedCode ? t.copiedCodeBtn : t.copyCodeBtn}
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <code className="text-slate-600 font-mono">{playwrightFileName || `${selectedTest.operationId}.spec.ts`}</code>
+                        <select
+                          aria-label="Playwright export script mode"
+                          value={pwFormat}
+                          onChange={(e) => setPwFormat(e.target.value as 'readable' | 'runner')}
+                          className="px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                        >
+                          <option value="readable">{t.scriptModeReadable}</option>
+                          <option value="runner">{t.scriptModeRunner}</option>
+                        </select>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleCopyPlaywrightCode}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium rounded flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          {copiedCode ? t.copiedCodeBtn : t.copyCodeBtn}
+                        </button>
+                        <a
+                          href={`/api/tests/${selectedTest.id}/playwright?format=${pwFormat}&download=1`}
+                          className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {t.downloadTestSpec}
+                        </a>
+                        <a
+                          href={`/api/specs/${activeSpec.id}/operations/${encodeURIComponent(selectedTest.operationId)}/playwright?download=1`}
+                          className="px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white font-semibold rounded flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {t.downloadApiSpec}
+                        </a>
+                        <a
+                          href={`/api/specs/${activeSpec.id}/playwright/export?operationId=${encodeURIComponent(selectedTest.operationId)}`}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium rounded flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {t.downloadApiZip}
+                        </a>
+                      </div>
                     </div>
                     <pre className="w-full p-3.5 text-[11px] font-mono bg-slate-950 text-emerald-200 rounded-md overflow-x-auto max-h-[540px] leading-relaxed">
                       {playwrightCode}
