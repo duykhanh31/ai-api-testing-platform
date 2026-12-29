@@ -32,6 +32,200 @@ function resolveEffectiveSteps(
 }
 
 /**
+ * Compiles clean, idiomatic, zero-helper-dependency @playwright/test TypeScript code
+ * for local VS Code maintenance (single test case or all tests of an API operation).
+ */
+export function compileReadablePlaywrightSpec(
+  spec: SpecRecord,
+  tests: TestCase[],
+  recipes: PrerequisiteRecipe[],
+  scopeLabel?: string,
+): string {
+  const recipeMap = new Map(recipes.map((r) => [r.operationId, r]));
+  const activeTests = tests.filter((t) => t.enabled !== false);
+  const suiteTitle = scopeLabel
+    ? `${spec.title} (${displaySpecVersion(spec)}) — ${scopeLabel}`
+    : `${spec.title} (${displaySpecVersion(spec)})`;
+
+  const testBlocks = activeTests.map((tc) => {
+    const recipe = recipeMap.get(tc.operationId);
+    const { setupSteps, teardownSteps } = resolveEffectiveSteps(tc, recipe);
+    const tags = [
+      tc.category,
+      tc.istqbTechnique ? `ISTQB:${tc.istqbTechnique}` : '',
+      ...(tc.requirementIds ?? []),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const setupCode = setupSteps
+      .map(
+        (step, idx) => `    await test.step('Setup ${idx + 1}: ${escapeSingleQuotes(step.label)} (${step.method} ${escapeSingleQuotes(step.path)})', async () => {
+      const res = await sendStep(request, vars, ${JSON.stringify(step.method)}, ${JSON.stringify(step.path)}, ${JSON.stringify(step.query ?? undefined)}, ${JSON.stringify(step.headers ?? undefined)}, ${JSON.stringify(step.body ?? undefined)});
+      ${step.expectedStatus ? `expect(res.status()).toBe(${step.expectedStatus});` : 'expect(res.status()).toBeLessThan(400);'}
+      const body = await safeJson(res);
+${(step.extractions ?? [])
+  .map(
+    (ext) =>
+      `      vars[${JSON.stringify(ext.variableName)}] = readPath(body, ${JSON.stringify(ext.jsonPath)});`,
+  )
+  .join('\n')}
+    });`,
+      )
+      .join('\n\n');
+
+    const assertionLines = tc.assertions
+      .map((a) => {
+        if (a.type === 'STATUS_CODE' && typeof a.expected === 'number') {
+          return `      expect(res.status(), ${JSON.stringify(a.description)}).toBe(${a.expected});`;
+        }
+        if (a.type === 'STATUS_IN' && Array.isArray(a.expected)) {
+          return `      expect(${JSON.stringify(a.expected)}, ${JSON.stringify(a.description)}).toContain(res.status());`;
+        }
+        if (a.type === 'JSON_PATH_EXISTS' && a.target) {
+          return `      expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toBeDefined();`;
+        }
+        if (a.type === 'JSON_PATH_EQUALS' && a.target) {
+          return `      expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toEqual(resolveVal(${JSON.stringify(a.expected)}, vars));`;
+        }
+        if (a.type === 'JSON_PATH_NOT_EMPTY' && a.target) {
+          return `      expect(readPath(body, ${JSON.stringify(a.target)}), ${JSON.stringify(a.description)}).toBeTruthy();`;
+        }
+        if (a.type === 'JSON_PATH_GT' && a.target && typeof a.expected === 'number') {
+          return `      expect(Number(readPath(body, ${JSON.stringify(a.target)}))).toBeGreaterThan(${a.expected});`;
+        }
+        if (a.type === 'JSON_PATH_GTE' && a.target && typeof a.expected === 'number') {
+          return `      expect(Number(readPath(body, ${JSON.stringify(a.target)}))).toBeGreaterThanOrEqual(${a.expected});`;
+        }
+        if (a.type === 'PRODUCT_EQUALS' && a.target && Array.isArray(a.expected) && a.expected.length === 2) {
+          return `      expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBe(Number(readPath(body, ${JSON.stringify(a.expected[0])})) * Number(readPath(body, ${JSON.stringify(a.expected[1])})));`;
+        }
+        if (a.type === 'SUM_EQUALS' && a.target && Array.isArray(a.expected) && a.expected.length === 2) {
+          return `      const items_${a.id.replace(/[^a-zA-Z0-9]/g, '_')} = (readPath(body, ${JSON.stringify(a.expected[0])}) as unknown[]) ?? [];
+      const sum_${a.id.replace(/[^a-zA-Z0-9]/g, '_')} = items_${a.id.replace(/[^a-zA-Z0-9]/g, '_')}.reduce<number>((acc, it) => acc + Number(readPath(it, ${JSON.stringify(a.expected[1])}) ?? 0), 0);
+      expect(Number(readPath(body, ${JSON.stringify(a.target)})), ${JSON.stringify(a.description)}).toBe(sum_${a.id.replace(/[^a-zA-Z0-9]/g, '_')});`;
+        }
+        if (a.type === 'JSON_SCHEMA' && a.expected && typeof a.expected === 'object') {
+          const reqKeys = Array.isArray((a.expected as { required?: unknown[] }).required)
+            ? ((a.expected as { required: string[] }).required)
+            : [];
+          if (reqKeys.length > 0) {
+            return `      for (const reqKey of ${JSON.stringify(reqKeys)}) { expect(body && typeof body === 'object' && reqKey in (body as Record<string, unknown>), \`Schema required property \${reqKey}\`).toBe(true); }`;
+          }
+        }
+        return `      // Assertion ${a.type}: ${a.description}`;
+      })
+      .join('\n');
+
+    const teardownCode = teardownSteps
+      .map(
+        (step, idx) => `    await test.step('Teardown ${idx + 1}: ${escapeSingleQuotes(step.label)}', async () => {
+      await sendStep(request, vars, ${JSON.stringify(step.method)}, ${JSON.stringify(step.path)}, ${JSON.stringify(step.query ?? undefined)}, ${JSON.stringify(step.headers ?? undefined)}, ${JSON.stringify(step.body ?? undefined)});
+    });`,
+      )
+      .join('\n');
+
+    return `  test('${escapeSingleQuotes(`${tc.stableId}: ${tc.title} [${tags}]`)}', async ({ request }) => {
+    const vars = createVars();
+${setupCode ? setupCode + '\n\n' : ''}    await test.step('Target: ${tc.request.method} ${escapeSingleQuotes(tc.request.path)}', async () => {
+      const res = await sendStep(request, vars, ${JSON.stringify(tc.request.method)}, ${JSON.stringify(tc.request.path)}, ${JSON.stringify(tc.request.query ?? undefined)}, ${JSON.stringify(tc.request.headers ?? undefined)}, ${JSON.stringify(tc.request.body ?? undefined)});
+      const body = await safeJson(res);
+${assertionLines}
+    });
+${teardownCode ? '\n' + teardownCode : ''}  });`;
+  });
+
+  return `import crypto from 'node:crypto';
+import { test, expect } from '@playwright/test';
+import type { APIRequestContext, APIResponse } from '@playwright/test';
+
+/**
+ * Standalone Local Maintainable Playwright API Script
+ * Generated by API TestBench — ${spec.title} (${displaySpecVersion(spec)})
+ * Run locally: PLAYWRIGHT_BASE_URL=${spec.baseUrl} npx playwright test
+ */
+const BASE_URL = (process.env.PLAYWRIGHT_BASE_URL || ${JSON.stringify(spec.baseUrl)}).replace(/\\/+$/, '');
+
+function createVars(): Record<string, unknown> {
+  const runId = \`\${Date.now().toString(36)}_\${crypto.randomUUID().slice(0, 6)}\`;
+  return { $runId: runId, $uniqueEmail: \`test.\${runId}@example.com\` };
+}
+
+function resolveVal(input: unknown, vars: Record<string, unknown>): unknown {
+  if (typeof input === 'string') {
+    const exact = input.match(/^\\{\\{([^}]+)\\}\\}$/);
+    if (exact) {
+      const k = exact[1].trim();
+      if (k === '$randomUuid') return crypto.randomUUID();
+      if (k === '$randomInt') return 100000 + Math.floor(Math.random() * 900000);
+      if (k in vars) return vars[k];
+    }
+    return input.replace(/\\{\\{([^}]+)\\}\\}/g, (raw, key: string) => {
+      const k = key.trim();
+      if (k === '$randomUuid') return crypto.randomUUID();
+      if (k === '$randomInt') return String(100000 + Math.floor(Math.random() * 900000));
+      return k in vars && vars[k] !== undefined ? String(vars[k]) : raw;
+    });
+  }
+  if (Array.isArray(input)) return input.map((v) => resolveVal(v, vars));
+  if (input && typeof input === 'object') {
+    return Object.fromEntries(Object.entries(input as Record<string, unknown>).map(([k, v]) => [k, resolveVal(v, vars)]));
+  }
+  return input;
+}
+
+function readPath(payload: unknown, jsonPath: string): unknown {
+  const clean = jsonPath.trim().replace(/^\\$\\.?/, '');
+  if (!clean) return payload;
+  const tokens: Array<string | number> = [];
+  for (const m of clean.matchAll(/([^[.\\]]+)|\\[(\\d+)\\]/g)) {
+    tokens.push(m[1] !== undefined ? m[1] : Number(m[2]));
+  }
+  let cur: unknown = payload;
+  for (const tok of tokens) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    cur = (cur as Record<string | number, unknown>)[tok];
+  }
+  return cur;
+}
+
+async function safeJson(res: APIResponse): Promise<unknown> {
+  const txt = await res.text();
+  try { return txt ? JSON.parse(txt) : null; } catch { return txt; }
+}
+
+async function sendStep(
+  request: APIRequestContext,
+  vars: Record<string, unknown>,
+  method: string,
+  rawPath: string,
+  query?: Record<string, string>,
+  headers?: Record<string, string>,
+  body?: unknown,
+): Promise<APIResponse> {
+  const resolvedPath = String(resolveVal(rawPath, vars));
+  const url = new URL(resolvedPath.startsWith('http') ? resolvedPath : \`\${BASE_URL}\${resolvedPath.startsWith('/') ? '' : '/'}\${resolvedPath}\`);
+  if (query) {
+    for (const [k, v] of Object.entries(resolveVal(query, vars) as Record<string, unknown>)) {
+      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+    }
+  }
+  const resolvedHeaders = (resolveVal(headers ?? {}, vars) as Record<string, string>) || {};
+  const resolvedBody = body !== undefined ? resolveVal(body, vars) : undefined;
+  return request.fetch(url.toString(), {
+    method,
+    headers: { Accept: 'application/json', ...(resolvedBody !== undefined ? { 'Content-Type': 'application/json' } : {}), ...resolvedHeaders },
+    data: resolvedBody,
+  });
+}
+
+test.describe('${escapeSingleQuotes(suiteTitle)}', () => {
+${testBlocks.join('\n\n')}
+});
+`;
+}
+
+/**
  * Generates clean, human-readable @playwright/test TypeScript code for a single TestCase (shown in Tab 2 UI).
  */
 export function compileTestCasePlaywrightCode(
@@ -219,9 +413,14 @@ export function exportPlaywrightSuiteZip(
   spec: SpecRecord,
   testCases: TestCase[],
   recipes: PrerequisiteRecipe[],
+  options: { filterOperationIds?: string[] } = {},
 ): Buffer {
-  const recipeMap = new Map(recipes.map((r) => [r.operationId, r]));
-  const enabled = testCases.filter((tc) => tc.enabled !== false);
+  const opFilter = options.filterOperationIds?.length ? new Set(options.filterOperationIds) : null;
+  const filteredRecipes = opFilter ? recipes.filter((r) => opFilter.has(r.operationId)) : recipes;
+  const recipeMap = new Map(filteredRecipes.map((r) => [r.operationId, r]));
+  const enabled = testCases.filter(
+    (tc) => tc.enabled !== false && (!opFilter || opFilter.has(tc.operationId)),
+  );
   const grouped = new Map<string, TestCase[]>();
   for (const tc of enabled) {
     const arr = grouped.get(tc.operationId) ?? [];
@@ -337,7 +536,7 @@ npx playwright show-report
     { name: 'helpers/responseRules.ts', data: fs.readFileSync(path.join(REPO_ROOT, 'playwright-suite/helpers/responseRules.ts')) },
     {
       name: 'specs/fixtures.recipes.ts',
-      data: Buffer.from(buildRecipesFixtureCode(spec, recipes), 'utf-8'),
+      data: Buffer.from(buildRecipesFixtureCode(spec, filteredRecipes), 'utf-8'),
     },
   ];
 

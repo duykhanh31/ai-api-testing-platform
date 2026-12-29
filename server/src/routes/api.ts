@@ -31,6 +31,7 @@ import {
   validateTestCaseContract,
 } from '../services/contractValidator.ts';
 import {
+  compileReadablePlaywrightSpec,
   compileTestCasePlaywrightCode,
   exportPlaywrightSuiteZip,
 } from '../services/playwrightCompiler.ts';
@@ -719,9 +720,9 @@ export function createApiRouter(store: PlatformStore): Router {
     res.json({ deleted: true });
   });
 
-  // Stage 3 Playwright Code Inspection & Standalone Project ZIP Export
-  router.get('/tests/:testId/playwright-code', (req, res) => {
-    const tc = store.getTestCase(req.params.testId);
+  // Stage 3 Playwright Code Inspection, Single/Operation .spec.ts Download & Project ZIP Export
+  const handleSingleTestPlaywright = (req: Request, res: Response) => {
+    const tc = store.getTestCase(String(req.params.testId));
     if (!tc) {
       res.status(404).json({ error: 'Test case not found' });
       return;
@@ -731,12 +732,50 @@ export function createApiRouter(store: PlatformStore): Router {
       res.status(404).json({ error: 'Spec not found' });
       return;
     }
-    const recipe = store.listRecipes(spec.id).find((r) => r.operationId === tc.operationId);
-    const code = compileTestCasePlaywrightCode(tc, spec, recipe);
-    res.json({
-      fileName: `${tc.operationId}.api.spec.ts`,
-      code,
-    });
+    const recipes = store.listRecipes(spec.id);
+    const recipe = recipes.find((r) => r.operationId === tc.operationId);
+    const format = req.query.format === 'runner' ? 'runner' : 'readable';
+    const code =
+      format === 'runner'
+        ? compileTestCasePlaywrightCode(tc, spec, recipe)
+        : compileReadablePlaywrightSpec(spec, [tc], recipes, tc.stableId);
+    const fileName = `${tc.stableId.replace(/[^a-zA-Z0-9_-]+/g, '_')}.spec.ts`;
+
+    if (req.query.download === '1' || req.query.download === 'true') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.send(code);
+      return;
+    }
+    res.json({ fileName, format, code });
+  };
+
+  router.get('/tests/:testId/playwright-code', handleSingleTestPlaywright);
+  router.get('/tests/:testId/playwright', handleSingleTestPlaywright);
+
+  router.get('/specs/:specId/operations/:operationId/playwright', (req, res) => {
+    const spec = store.getSpec(req.params.specId);
+    if (!spec) {
+      res.status(404).json({ error: 'Spec not found' });
+      return;
+    }
+    const opId = req.params.operationId;
+    const opTests = store.listTestCases(spec.id).filter((t) => t.operationId === opId);
+    if (opTests.length === 0) {
+      res.status(404).json({ error: `No test cases found for operation ${opId}` });
+      return;
+    }
+    const recipes = store.listRecipes(spec.id);
+    const code = compileReadablePlaywrightSpec(spec, opTests, recipes, opId);
+    const fileName = `${opId.replace(/[^a-zA-Z0-9_-]+/g, '_')}.api.spec.ts`;
+
+    if (req.query.download === '1' || req.query.download === 'true') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.send(code);
+      return;
+    }
+    res.json({ fileName, operationId: opId, testCount: opTests.length, code });
   });
 
   router.get('/specs/:specId/playwright/export', (req, res) => {
@@ -745,13 +784,19 @@ export function createApiRouter(store: PlatformStore): Router {
       res.status(404).json({ error: 'Spec not found' });
       return;
     }
+    const opId = typeof req.query.operationId === 'string' && req.query.operationId.trim()
+      ? req.query.operationId.trim()
+      : undefined;
     const tests = store.listTestCases(spec.id);
     const recipes = store.listRecipes(spec.id);
-    const zipBuf = exportPlaywrightSuiteZip(spec, tests, recipes);
+    const zipBuf = exportPlaywrightSuiteZip(spec, tests, recipes, {
+      filterOperationIds: opId ? [opId] : undefined,
+    });
+    const zipSlug = opId ? `${spec.id}-${opId.replace(/[^a-zA-Z0-9_-]+/g, '_')}` : spec.id;
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="playwright-api-suite-${spec.id}.zip"`,
+      `attachment; filename="playwright-api-suite-${zipSlug}.zip"`,
     );
     res.send(zipBuf);
   });
