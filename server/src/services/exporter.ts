@@ -2,6 +2,7 @@ import { displaySpecVersion } from '../../../shared/specVersion.ts';
 import { buildThreeSheetXlsx, formatLocalDateTime } from './xlsxBuilder.ts';
 import type {
   SpecRecord,
+  SrsCoverageReport,
   TestCase,
   TestResultRecord,
   TestRunRecord,
@@ -13,8 +14,9 @@ export function exportExcelReport(
   results: TestResultRecord[],
   lang: 'en' | 'vi' = 'en',
   testCases: TestCase[] = [],
+  srsReport?: SrsCoverageReport,
 ): Buffer {
-  return buildThreeSheetXlsx(spec, run, results, lang, testCases);
+  return buildThreeSheetXlsx(spec, run, results, lang, testCases, srsReport);
 }
 
 function esc(val: unknown): string {

@@ -3,6 +3,7 @@ import zlib from 'node:zlib';
 import type {
   ParsedOperation,
   SpecRecord,
+  SrsCoverageReport,
   TestCase,
   TestCategory,
   TestResultRecord,
@@ -494,6 +495,7 @@ export function buildThreeSheetXlsx(
   results: TestResultRecord[],
   lang: 'en' | 'vi' = 'en',
   testCases: TestCase[] = [],
+  srsReport?: SrsCoverageReport,
 ): Buffer {
   const isVi = lang === 'vi';
   const cov = run.coverage;
@@ -1227,6 +1229,8 @@ export function buildThreeSheetXlsx(
           : `[BLOCKED] ${r.failureReason || 'Precondition failed'}\nRun: ${run.id}`;
 
     const tech = classifyTechnique(r, setupCount);
+    const istqbPrefix = tc?.istqbTechnique ? `[ISTQB:${tc.istqbTechnique}] ` : '';
+    const reqSuffix = tc?.requirementIds?.length ? `\nSRS: ${tc.requirementIds.join(', ')}` : '';
 
     const cells: CellSpec[] = [
       { value: r.stableId, style: even ? 51 : 58 },
@@ -1240,7 +1244,7 @@ export function buildThreeSheetXlsx(
       { value: actualResult, style: even ? 55 : 61 },
       { value: execStatus, style: statusStyle },
       { value: evidence, style: even ? 56 : 62 },
-      { value: isVi ? tech.labelVi : tech.labelEn, style: tech.style },
+      { value: `${istqbPrefix}${isVi ? tech.labelVi : tech.labelEn}${reqSuffix}`, style: tech.style },
     ];
 
     return {
@@ -1341,6 +1345,94 @@ export function buildThreeSheetXlsx(
     maxValue: maxOpVal,
   });
 
+  // Optional Sheet 4: SRS & Requirements Traceability Matrix (RTM)
+  let sheet4Xml: string | undefined;
+  const s4Name = isVi ? '4. Đối Chiếu SRS & RTM' : '4. SRS & RTM Traceability';
+  let lastS4 = 6;
+  if (srsReport && srsReport.rows.length > 0) {
+    const s4Widths = [16, 20, 34, 32, 18, 44, 34];
+    const s4Cols = s4Widths.map((w, idx) => ({ min: idx + 1, max: idx + 1, width: w }));
+    const s4Headers = isVi
+      ? ['Mã REQ', 'Phân Hệ', 'Tên Yêu Cầu SRS', 'Endpoint Swagger Ánh Xạ', 'Trạng Thái RTM', 'Quy Tắc Nghiệp Vụ / Lệch', 'Mã Test Case Liên Kết']
+      : ['REQ Code', 'Module', 'SRS Requirement Title', 'Mapped Swagger Endpoint', 'RTM Status', 'Business Rules / Gaps', 'Linked Test Cases'];
+    const s4DataRows: RowSpec[] = srsReport.rows.map((row, idx) => {
+      const rNum = 6 + idx;
+      const even = idx % 2 === 0;
+      const stStyle =
+        row.status === 'COVERED'
+          ? 16
+          : row.status === 'MISSING_API'
+            ? 20
+            : row.status === 'RULE_GAP'
+              ? 24
+              : 66;
+      const rulesText =
+        row.missingRules.length > 0
+          ? `[GAP] ${row.missingRules.join('; ')}`
+          : row.matchedRules.join('; ');
+      return {
+        r: rNum,
+        height: 44,
+        rowStyle: 82,
+        cells: [
+          { value: row.requirementCode || '—', style: even ? 51 : 58 },
+          { value: row.module || 'General', style: even ? 52 : 59 },
+          { value: row.requirementTitle || '(Unmapped Swagger Endpoint)', style: even ? 54 : 60 },
+          { value: row.endpoints.join('\n') || '—', style: even ? 52 : 59 },
+          { value: row.status, style: stStyle },
+          { value: rulesText || '—', style: even ? 52 : 59 },
+          { value: row.linkedTestStableIds.join(', ') || '—', style: even ? 52 : 59 },
+        ],
+      };
+    });
+    lastS4 = Math.max(6, 5 + s4DataRows.length);
+    const s4Rows: RowSpec[] = [
+      { r: 1, height: 8.1, rowStyle: 82, cells: [] },
+      {
+        r: 2,
+        height: 32,
+        rowStyle: 82,
+        cells: [
+          {
+            value: isVi
+              ? `MA TRẬN TRUY VẾT YÊU CẦU SRS ↔ SWAGGER (RTM) — ${spec.title.toUpperCase()}`
+              : `SRS TO SWAGGER REQUIREMENTS TRACEABILITY MATRIX (RTM) — ${spec.title.toUpperCase()}`,
+            style: 90,
+          },
+        ],
+      },
+      {
+        r: 3,
+        height: 22,
+        rowStyle: 82,
+        cells: [
+          {
+            value: isVi
+              ? `Trạng thái duyệt: ${srsReport.mappingStatus}  •  Phủ đủ: ${srsReport.coveredCount}/${srsReport.totalRequirements} (${srsReport.requirementCoveragePct}%)  •  Rule Gap: ${srsReport.ruleGapCount}  •  Thiếu API: ${srsReport.missingApiCount}`
+              : `Approval: ${srsReport.mappingStatus}  •  Covered: ${srsReport.coveredCount}/${srsReport.totalRequirements} (${srsReport.requirementCoveragePct}%)  •  Rule Gaps: ${srsReport.ruleGapCount}  •  Missing APIs: ${srsReport.missingApiCount}`,
+            style: 95,
+          },
+          ...Array.from({ length: 6 }, () => ({ emptyNumeric: true, style: 80 })),
+        ],
+      },
+      { r: 4, height: 14, rowStyle: 82, cells: [] },
+      {
+        r: 5,
+        height: 28,
+        rowStyle: 82,
+        cells: s4Headers.map((h) => ({ value: h, style: 5 })),
+      },
+      ...s4DataRows,
+    ];
+    sheet4Xml = renderWorksheetXml({
+      rows: s4Rows,
+      cols: s4Cols,
+      merges: ['A2:G2', 'A3:G3'],
+      autoFilterRef: `A5:G${lastS4}`,
+      sheetViewsXml: `<sheetViews><sheetView showGridLines="1" zoomScale="90" zoomScaleNormal="90" workbookViewId="0"><pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`,
+    });
+  }
+
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -1350,7 +1442,7 @@ export function buildThreeSheetXlsx(
   <Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>${sheet4Xml ? '\n  <Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' : ''}
   <Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
   <Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>
   <Override PartName="/xl/charts/chart2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>
@@ -1370,7 +1462,7 @@ export function buildThreeSheetXlsx(
   <sheets>
     <sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" name="${xmlEsc(s1Name)}" sheetId="1" state="visible" r:id="rId1"/>
     <sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" name="${xmlEsc(s2Name)}" sheetId="2" state="visible" r:id="rId2"/>
-    <sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" name="${xmlEsc(s3Name)}" sheetId="3" state="visible" r:id="rId3"/>
+    <sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" name="${xmlEsc(s3Name)}" sheetId="3" state="visible" r:id="rId3"/>${sheet4Xml ? `\n    <sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" name="${xmlEsc(s4Name)}" sheetId="4" state="visible" r:id="rId6"/>` : ''}
   </sheets>
   <definedNames>
     <definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">'${xmlEsc(s2Name)}'!$A$5:$J$${lastS2}</definedName>
@@ -1387,7 +1479,7 @@ export function buildThreeSheetXlsx(
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
   <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>${sheet4Xml ? '\n  <Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/>' : ''}
 </Relationships>`;
 
   const sheet1RelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1412,6 +1504,7 @@ export function buildThreeSheetXlsx(
     { name: 'xl/worksheets/_rels/sheet1.xml.rels', data: Buffer.from(sheet1RelsXml, 'utf-8') },
     { name: 'xl/worksheets/sheet2.xml', data: Buffer.from(sheet2Xml, 'utf-8') },
     { name: 'xl/worksheets/sheet3.xml', data: Buffer.from(sheet3Xml, 'utf-8') },
+    ...(sheet4Xml ? [{ name: 'xl/worksheets/sheet4.xml', data: Buffer.from(sheet4Xml, 'utf-8') }] : []),
     { name: 'xl/drawings/drawing1.xml', data: Buffer.from(buildDrawing1Xml(16), 'utf-8') },
     { name: 'xl/drawings/_rels/drawing1.xml.rels', data: Buffer.from(drawing1RelsXml, 'utf-8') },
     { name: 'xl/charts/chart1.xml', data: Buffer.from(chart1Xml, 'utf-8') },

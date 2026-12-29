@@ -41,7 +41,7 @@ import {
   healSuiteToTargetSpec,
 } from '../services/maintenanceEngine.ts';
 import {
-  analyzeRegression, applyAdaptation, lockForecast, previewAdaptation, probeTarget,
+  analyzeRegression, applyAdaptation, generateExpertImpactAdvisory, lockForecast, previewAdaptation, probeTarget,
   RegressionError, regressionHtml, regressionMarkdown, runAdaptation,
 } from '../services/regressionWorkflow.ts';
 import {
@@ -965,12 +965,14 @@ export function createApiRouter(store: PlatformStore): Router {
     }
     if (fmt === 'xlsx') {
       const testCases = store.listTestCases(spec.id);
+      const srsBundle = store.getSrsBundleForSpec(spec.id);
+      const srsReport = srsBundle ? buildSrsToSwaggerRtm(srsBundle.srs, spec, testCases) : undefined;
       res.setHeader(
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       );
       res.setHeader('Content-Disposition', `attachment; filename="evidence-${bundle.run.id}-${lang}.xlsx"`);
-      res.send(exportExcelReport(spec, bundle.run, bundle.results, lang, testCases));
+      res.send(exportExcelReport(spec, bundle.run, bundle.results, lang, testCases, srsReport));
       return;
     }
     if (fmt === 'csv') {
@@ -1097,6 +1099,21 @@ export function createApiRouter(store: PlatformStore): Router {
   router.post('/maintain/forecasts/:forecastId/run', withRegressionMutation(async (_req, res, snapshot) => {
     res.json({ comparison: await runAdaptation(store, snapshot, regressionFor(snapshot.forecast.id)) });
   }));
+
+  router.post('/maintain/forecasts/:forecastId/expert-advisory', async (req, res) => {
+    try {
+      const snapshot = forecastFor(req);
+      const state = store.getRegression(snapshot.forecast.id);
+      const advisory = await generateExpertImpactAdvisory(
+        snapshot,
+        state?.comparison,
+        buildAiCallOptions(),
+      );
+      res.json({ advisory });
+    } catch (error) {
+      sendRegressionError(res, error);
+    }
+  });
 
   router.get('/maintain/forecasts/:forecastId/report', (req, res) => {
     try {

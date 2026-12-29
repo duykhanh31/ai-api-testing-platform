@@ -5,7 +5,13 @@ import express from 'express';
 import type { Express } from 'express';
 import { createApp } from '../src/app.ts';
 import { PlatformStore } from '../src/db/sqlite.ts';
-import type { ImpactForecast, MaintenanceAnalysisReport, RegressionComparison, TestCase } from '../../shared/types.ts';
+import type {
+  ImpactForecast,
+  MaintenanceAnalysisReport,
+  QaExpertImpactAdvisory,
+  RegressionComparison,
+  TestCase,
+} from '../../shared/types.ts';
 
 async function listen(app: Express) {
   const server = app.listen(0, '127.0.0.1');
@@ -201,14 +207,34 @@ test('Locks a snapshot, verifies five contract changes and compares actual Playw
     assert.ok(final.rows.some((row) => row.stableId === 'profile-status' && row.outcome === 'HEALED_PASS'));
     assert.ok(final.rows.some((row) => row.outcome === 'NEW_ENDPOINT_PASS'));
     assert.deepEqual(final.accuracy, comparison.accuracy);
+    assert.ok(final.changeMetrics, 'Expected change-level detection metrics on RegressionComparison');
+    assert.equal(final.changeMetrics.missedChanges, 0);
+    assert.equal(final.changeMetrics.changeCoveragePct, 100);
+
+    const { advisory } = await jsonApi<{ advisory: QaExpertImpactAdvisory }>(path + '/expert-advisory', {});
+    assert.equal(advisory.skillRoleUsed, 'qa-expert-impact');
+    assert.ok(advisory.falsePositiveWarnings.length > 0);
+
     const restored = await jsonApi<{ comparison: RegressionComparison; applied: boolean }>(path);
     assert.equal(restored.comparison.adaptedRunId, final.adaptedRunId);
     assert.equal(restored.applied, true);
     for (const format of ['json', 'md', 'html']) {
       const report = await fetch(platform.url + '/api' + path + '/report?format=' + format);
       assert.equal(report.status, 200);
-      assert.match(await report.text(), /shipment-required/);
+      const text = await report.text();
+      assert.match(text, /shipment-required/);
+      if (format === 'md' || format === 'html') {
+        assert.match(text, /4\/5/);
+        assert.match(text, /Missed [Cc]hanges/);
+      }
     }
+
+    // Verify 4-sheet Excel export includes Sheet 4 (SRS & RTM) when SRS is attached
+    await jsonApi(source + '/srs', { template: 'commerce' });
+    const xlsxRes = await fetch(platform.url + '/api/runs/' + run.id + '/export/xlsx?lang=vi');
+    assert.equal(xlsxRes.status, 200);
+    const xlsxBuf = Buffer.from(await xlsxRes.arrayBuffer());
+    assert.ok(xlsxBuf.includes(Buffer.from('xl/worksheets/sheet4.xml')), 'XLSX with SRS must include Sheet 4 RTM');
     for (const id of [comparison.probeRunId, final.adaptedRunId]) {
       const report = await fetch(platform.url + '/api/runs/' + id + '/playwright-report/index.html');
       assert.equal(report.status, 200);

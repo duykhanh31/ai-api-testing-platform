@@ -1,13 +1,20 @@
 import crypto from 'node:crypto';
 import type { PlatformStore, RunInputs, StoredForecast, StoredRegression } from '../db/sqlite.ts';
 import type {
-  ImpactForecast, ParsedOperation, RegressionComparison, RegressionComparisonRow,
+  ChangeDetectionMetrics, ImpactForecast, ParsedOperation, QaExpertImpactAdvisory,
+  RegressionComparison, RegressionComparisonRow,
   SpecRecord, StepExecutionTrace, TestCase, TestResultRecord,
 } from '../../../shared/types.ts';
 import { validatePayloadAgainstSchema } from './contractValidator.ts';
 import { analyzeMaintenanceImpact, proposeSuiteAdaptation } from './maintenanceEngine.ts';
 import { executeTestSuiteWithPlaywright } from './playwrightRunner.ts';
-import { buildDependencyFootprint, synthesizePrerequisiteRecipes } from './testGenerator.ts';
+import { buildSkillBoundedPrompt } from './skillLoader.ts';
+import {
+  buildDependencyFootprint,
+  runZeroCostAiStructuredJson,
+  synthesizePrerequisiteRecipes,
+  type ZeroCostAiCallOptions,
+} from './testGenerator.ts';
 
 export class RegressionError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -253,6 +260,7 @@ function buildComparison(
   const recall = tp + fn > 0 ? tp / (tp + fn) : null;
   const f1 = 2 * tp + fp + fn > 0 ? 2 * tp / (2 * tp + fp + fn) : null;
   const unverified = rows.filter((row) => row.observedImpact === null).length;
+  const adaptedOpIds = new Set(adapted.map((item) => item.operationId));
   for (const current of adaptedByStableId.values()) {
     rows.push({
       stableId: current.stableId, title: current.title, selected: false, forecastImpact: false, observedImpact: null,
@@ -262,11 +270,58 @@ function buildComparison(
     });
   }
 
+  // Tier 1: Contract Change-Level Detection Metrics (Detected vs Missed Changes across modified/removed/added operations)
+  const missedDetails: string[] = [];
+  const { diff, changeImpacts } = snapshot.forecast.analysis;
+  let totalChanges = 0;
+  let detectedChanges = 0;
+
+  for (const modOp of diff.modifiedOperations) {
+    totalChanges += 1;
+    const baseOpId = modOp.baseOperationId ?? modOp.operationId;
+    const opRows = changeImpacts.filter((c) => c.operationId === baseOpId);
+    const hasMappedTest = opRows.some((c) => c.direct.length + c.setup.length + c.teardown.length > 0);
+    if (hasMappedTest) {
+      detectedChanges += 1;
+    } else {
+      missedDetails.push(`${modOp.method} ${modOp.path} (${baseOpId}): modified contract has zero mapped baseline tests`);
+    }
+  }
+  for (const remOp of diff.removedOperations) {
+    totalChanges += 1;
+    const opRows = changeImpacts.filter((c) => c.operationId === remOp.operationId);
+    const hasMappedTest = opRows.some((c) => c.direct.length + c.setup.length + c.teardown.length > 0);
+    if (hasMappedTest) {
+      detectedChanges += 1;
+    } else {
+      missedDetails.push(`${remOp.method} ${remOp.path} (${remOp.operationId}): removed endpoint has zero mapped baseline tests`);
+    }
+  }
+  for (const addedOp of diff.addedOperations) {
+    totalChanges += 1;
+    if (!adaptedRunId || adaptedOpIds.has(addedOp.operationId)) {
+      detectedChanges += 1;
+    } else {
+      missedDetails.push(`${addedOp.method} ${addedOp.path} (${addedOp.operationId}): added endpoint has no executed test in adapted run`);
+    }
+  }
+  const missedChanges = totalChanges - detectedChanges;
+  const changeMetrics: ChangeDetectionMetrics = {
+    totalChanges,
+    detectedChanges,
+    missedChanges,
+    changeCoveragePct: totalChanges > 0 ? Math.round((detectedChanges / totalChanges) * 1000) / 10 : 100,
+    missedDetails,
+  };
+
   return {
     forecastId: snapshot.forecast.id, targetBaseUrl, probeRunId, adaptedRunId,
-    generatedAt: new Date().toISOString(), rows,
+    generatedAt: new Date().toISOString(),
+    benchmarkSourceLabel: `${snapshot.forecast.baseTitle} → ${snapshot.forecast.targetTitle}`,
+    rows,
     accuracy: { truePositives: tp, falsePositives: fp, falseNegatives: fn, trueNegatives: count(false, false),
       unverified, precision, recall, f1 },
+    changeMetrics,
   };
 }
 
@@ -380,13 +435,26 @@ export function regressionMarkdown(forecast: ImpactForecast, comparison: Regress
   const cell = (value: unknown) => String(value ?? '—').replace(/[|\r\n]/g, ' ');
   const pct = (value: number | null) => value === null ? '—' : (value * 100).toFixed(1) + '%';
   const score = comparison.accuracy;
+  const tp = score.truePositives;
+  const fp = score.falsePositives;
+  const fn = score.falseNegatives;
+  const tn = score.trueNegatives;
+  const precFrac = tp + fp > 0 ? `${tp}/${tp + fp} (${pct(score.precision)})` : 'N/A (0/0)';
+  const recFrac = tp + fn > 0 ? `${tp}/${tp + fn} (${pct(score.recall)})` : 'N/A (0/0)';
+  const f1Frac = 2 * tp + fp + fn > 0 ? `${2 * tp}/${2 * tp + fp + fn} (${pct(score.f1)})` : 'N/A (0/0)';
+  const cm = comparison.changeMetrics;
+  const changeLine = cm
+    ? `Contract Changes Covered: ${cm.detectedChanges}/${cm.totalChanges} (${cm.changeCoveragePct}%) · Missed Changes: ${cm.missedChanges}`
+    : '';
   return [
-    '# Regression comparison', '', 'Forecast ' + forecast.id + ' · ' + forecast.lockedAt,
+    '# Regression comparison', '',
+    'Source: ' + (comparison.benchmarkSourceLabel ?? `${forecast.baseTitle} → ${forecast.targetTitle}`),
+    'Forecast ' + forecast.id + ' · ' + forecast.lockedAt,
     'Baseline run ' + forecast.baselineRunId, 'Probe run ' + comparison.probeRunId,
     'Adapted run ' + (comparison.adaptedRunId ?? 'Pending'), 'Target ' + comparison.targetBaseUrl, '',
-    'Precision ' + pct(score.precision) + ' · Recall ' + pct(score.recall) + ' · F1 ' + pct(score.f1),
-    'TP ' + score.truePositives + ' · FP ' + score.falsePositives + ' · FN ' + score.falseNegatives +
-      ' · TN ' + score.trueNegatives + ' · Unverified ' + score.unverified, '',
+    ...(changeLine ? [changeLine] : []),
+    `Precision ${precFrac} · Recall ${recFrac} · F1 ${f1Frac}`,
+    `Confusion Matrix — TP ${tp} · FP ${fp} · FN ${fn} · TN ${tn} · Unverified ${score.unverified}`, '',
     '| Test | Forecast | Selected | Baseline | Probe | Adapted | Outcome | Evidence |',
     '| --- | --- | --- | --- | --- | --- | --- | --- |',
     ...comparison.rows.map((row) => '| ' + [
@@ -411,6 +479,14 @@ export function regressionHtml(forecast: ImpactForecast, comparison: RegressionC
   </table></div>`;
   const pct = (value: number | null) => value === null ? '—' : (value * 100).toFixed(1) + '%';
   const score = comparison.accuracy;
+  const tp = score.truePositives;
+  const fp = score.falsePositives;
+  const fn = score.falseNegatives;
+  const tn = score.trueNegatives;
+  const precFrac = tp + fp > 0 ? `${tp}/${tp + fp} (${pct(score.precision)})` : 'N/A (0/0)';
+  const recFrac = tp + fn > 0 ? `${tp}/${tp + fn} (${pct(score.recall)})` : 'N/A (0/0)';
+  const f1Frac = 2 * tp + fp + fn > 0 ? `${2 * tp}/${2 * tp + fp + fn} (${pct(score.f1)})` : 'N/A (0/0)';
+  const cm = comparison.changeMetrics;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1"><title>Regression comparison</title>
     <style>
@@ -424,14 +500,14 @@ export function regressionHtml(forecast: ImpactForecast, comparison: RegressionC
       th{background:#eef3fa}tr:last-child td{border-bottom:0}td:first-child{font-family:ui-monospace,monospace}
     </style></head><body><main>
     <h1>Regression comparison</h1>
-    <p>${escape(forecast.baseTitle)} → ${escape(forecast.targetTitle)}</p>
+    <p>${escape(comparison.benchmarkSourceLabel ?? `${forecast.baseTitle} → ${forecast.targetTitle}`)}</p>
     <dl><dt>Forecast locked</dt><dd>${escape(forecast.lockedAt)}</dd>
       <dt>Target</dt><dd>${escape(comparison.targetBaseUrl)}</dd>
       <dt>Baseline run</dt><dd>${escape(forecast.baselineRunId)}</dd>
       <dt>Probe run</dt><dd>${escape(comparison.probeRunId)}</dd>
       <dt>Adapted run</dt><dd>${escape(comparison.adaptedRunId ?? 'Pending')}</dd></dl>
-    <p class="scores">Precision <strong>${pct(score.precision)}</strong> · Recall <strong>${pct(score.recall)}</strong> · F1 <strong>${pct(score.f1)}</strong><br>
-      TP ${score.truePositives} · FP ${score.falsePositives} · FN ${score.falseNegatives} · TN ${score.trueNegatives} · Unverified ${score.unverified}</p>
+    <p class="scores">${cm ? `Contract Changes Covered: <strong>${cm.detectedChanges}/${cm.totalChanges}</strong> · Missed Changes: <strong>${cm.missedChanges}</strong><br>` : ''}Precision <strong>${escape(precFrac)}</strong> · Recall <strong>${escape(recFrac)}</strong> · F1 <strong>${escape(f1Frac)}</strong><br>
+      Confusion Matrix — TP ${tp} · FP ${fp} · FN ${fn} · TN ${tn} · Unverified ${score.unverified}</p>
     <h2>Outcomes</h2>
     ${table(['Test', 'Forecast', 'Selected', 'Baseline', 'Probe', 'Adapted', 'Assessment', 'Evidence'],
       comparison.rows.map((row) => [row.stableId, row.forecastImpact ? 'Affected' : '—', row.selected ? 'Yes' : '—',
@@ -440,4 +516,151 @@ export function regressionHtml(forecast: ImpactForecast, comparison: RegressionC
     ${table(['Operation', 'Field', 'Change', 'Direct', 'Setup', 'Teardown'], forecast.analysis.changeImpacts.map((row) =>
       [row.operationId, row.field, row.summary, row.direct.join(', '), row.setup.join(', '), row.teardown.join(', ')]))}
     </main></body></html>`;
+}
+
+export async function generateExpertImpactAdvisory(
+  snapshot: StoredForecast,
+  comparison?: RegressionComparison,
+  aiOptions: ZeroCostAiCallOptions = {},
+): Promise<QaExpertImpactAdvisory> {
+  const { analysis } = snapshot.forecast;
+  const falsePositiveWarnings: string[] = [];
+  const adaptationTips: Array<{ operationId: string; advice: string }> = [];
+
+  for (const modOp of analysis.diff.modifiedOperations) {
+    for (const ch of modOp.changes) {
+      if (ch.changeType === 'CONSTRAINT_CHANGED' && /\b(maximum|minimum|maxLength|minLength)\b/.test(ch.summary)) {
+        falsePositiveWarnings.push(
+          `${modOp.operationId} (${ch.summary}): Static touchpoint analysis flags every test sending "${ch.field}". Tests whose concrete values remain inside the narrowed bound will still PASS at runtime (counted as safe False Positives).`,
+        );
+      }
+      if (ch.changeType === 'ADDED_REQUIRED') {
+        const ci = analysis.changeImpacts.find((c) => c.operationId === modOp.operationId && c.field === ch.field);
+        const transitiveNote = ci && ci.setup.length > 0
+          ? ` Also update prerequisite recipe for downstream tests [${ci.setup.join(', ')}] to prevent SETUP_ERROR.`
+          : '';
+        adaptationTips.push({
+          operationId: modOp.operationId,
+          advice: `Populate newly required ${ch.location} field "${ch.field}" in V2 payloads.${transitiveNote}`,
+        });
+      } else if (ch.location === 'status' || ch.location === 'response') {
+        adaptationTips.push({
+          operationId: modOp.operationId,
+          advice: `Align response assertions with updated V2 contract (${ch.summary}).`,
+        });
+      }
+    }
+  }
+
+  for (const added of analysis.diff.addedOperations) {
+    adaptationTips.push({
+      operationId: added.operationId,
+      advice: `Generate and run new ISTQB contract tests for newly added endpoint ${added.method} ${added.path}.`,
+    });
+  }
+
+  if (comparison) {
+    for (const row of comparison.rows) {
+      if (row.forecastImpact && row.observedImpact === false) {
+        falsePositiveWarnings.push(
+          `Test "${row.stableId}" was forecast as impacted by a field constraint update, yet passed on V2 probe because its concrete payload remained valid under V2.`,
+        );
+      }
+    }
+  }
+
+  if (falsePositiveWarnings.length === 0) {
+    falsePositiveWarnings.push(
+      'No tightened-bound False Positive traps detected in the current contract diff.',
+    );
+  }
+
+  const riskLevel: QaExpertImpactAdvisory['riskLevel'] =
+    analysis.diff.breakingCount >= 3 || analysis.summary.transitiveSetupImpact > 0
+      ? 'HIGH'
+      : analysis.diff.breakingCount > 0
+        ? 'MEDIUM'
+        : 'LOW';
+
+  let executiveSummary = `Deterministic QA Expert Assessment: ${analysis.diff.breakingCount} breaking change(s), ${analysis.summary.directImpact} direct test impact(s), and ${analysis.summary.transitiveSetupImpact} transitive setup impact(s).`;
+  let usedAi = false;
+
+  const hasAi = (aiOptions.apiKeys && aiOptions.apiKeys.length > 0) || Boolean(aiOptions.openAiBaseUrl);
+  if (hasAi) {
+    try {
+      const payload = {
+        diff: analysis.diff,
+        impactSummary: analysis.summary,
+        accuracy: comparison?.accuracy,
+        changeMetrics: comparison?.changeMetrics,
+      };
+      const skillPrompt = buildSkillBoundedPrompt('qa-expert-impact', payload);
+      const digestHash = hash([skillPrompt.skillHash, payload]).slice(0, 16);
+      const aiRes = await runZeroCostAiStructuredJson(
+        skillPrompt.prompt,
+        {
+          type: 'object',
+          required: ['riskLevel', 'executiveSummary', 'falsePositiveWarnings', 'adaptationTips'],
+          properties: {
+            riskLevel: { type: 'string', enum: ['HIGH', 'MEDIUM', 'LOW'] },
+            executiveSummary: { type: 'string' },
+            falsePositiveWarnings: { type: 'array', items: { type: 'string' } },
+            adaptationTips: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['operationId', 'advice'],
+                properties: {
+                  operationId: { type: 'string' },
+                  advice: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        {
+          ...aiOptions,
+          cacheKey: `expert_impact:${skillPrompt.skillHash}:${digestHash}`,
+          operationHash: digestHash,
+          validateResponse: (raw) => {
+            const obj = raw as unknown as { executiveSummary?: unknown; falsePositiveWarnings?: unknown[] };
+            if (!obj || typeof obj.executiveSummary !== 'string' || !Array.isArray(obj.falsePositiveWarnings)) {
+              throw new Error('Invalid QA expert advisory JSON.');
+            }
+          },
+        },
+      );
+      const parsed = JSON.parse(aiRes.text) as {
+        riskLevel: QaExpertImpactAdvisory['riskLevel'];
+        executiveSummary: string;
+        falsePositiveWarnings: string[];
+        adaptationTips: Array<{ operationId: string; advice: string }>;
+      };
+      if (parsed.executiveSummary?.trim()) executiveSummary = parsed.executiveSummary.trim();
+      if (parsed.falsePositiveWarnings?.length) {
+        falsePositiveWarnings.splice(
+          0,
+          falsePositiveWarnings.length,
+          ...Array.from(new Set([...falsePositiveWarnings, ...parsed.falsePositiveWarnings])),
+        );
+      }
+      if (parsed.adaptationTips?.length) {
+        adaptationTips.push(...parsed.adaptationTips);
+      }
+      usedAi = true;
+    } catch {
+      // Deterministic advisory remains authoritative
+    }
+  }
+
+  return {
+    forecastId: snapshot.forecast.id,
+    riskLevel,
+    executiveSummary,
+    falsePositiveWarnings: Array.from(new Set(falsePositiveWarnings)),
+    adaptationTips,
+    skillRoleUsed: 'qa-expert-impact',
+    usedAi,
+    generatedAt: new Date().toISOString(),
+  };
 }
