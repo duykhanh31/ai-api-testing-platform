@@ -721,7 +721,7 @@ export function createApiRouter(store: PlatformStore): Router {
   });
 
   // Stage 3 Playwright Code Inspection, Single/Operation .spec.ts Download & Project ZIP Export
-  const handleSingleTestPlaywright = (req: Request, res: Response) => {
+  const makeSingleTestPlaywrightHandler = (defaultFormat: 'readable' | 'runner') => (req: Request, res: Response) => {
     const tc = store.getTestCase(String(req.params.testId));
     if (!tc) {
       res.status(404).json({ error: 'Test case not found' });
@@ -734,7 +734,12 @@ export function createApiRouter(store: PlatformStore): Router {
     }
     const recipes = store.listRecipes(spec.id);
     const recipe = recipes.find((r) => r.operationId === tc.operationId);
-    const format = req.query.format === 'runner' ? 'runner' : 'readable';
+    const format =
+      req.query.format === 'runner'
+        ? 'runner'
+        : req.query.format === 'readable'
+          ? 'readable'
+          : defaultFormat;
     const code =
       format === 'runner'
         ? compileTestCasePlaywrightCode(tc, spec, recipe)
@@ -750,8 +755,8 @@ export function createApiRouter(store: PlatformStore): Router {
     res.json({ fileName, format, code });
   };
 
-  router.get('/tests/:testId/playwright-code', handleSingleTestPlaywright);
-  router.get('/tests/:testId/playwright', handleSingleTestPlaywright);
+  router.get('/tests/:testId/playwright-code', makeSingleTestPlaywrightHandler('runner'));
+  router.get('/tests/:testId/playwright', makeSingleTestPlaywrightHandler('readable'));
 
   router.get('/specs/:specId/operations/:operationId/playwright', (req, res) => {
     const spec = store.getSpec(req.params.specId);

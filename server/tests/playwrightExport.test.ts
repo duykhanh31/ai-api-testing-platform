@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { describe, it } from 'node:test';
 import express from 'express';
@@ -127,7 +128,8 @@ describe('ST-03: Local Maintainable Playwright Script (.spec.ts) & Per-API Mini-
       }),
     );
 
-    const tmpRoot = path.resolve(process.cwd(), 'playwright-suite/.tmp-runs');
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const tmpRoot = path.join(repoRoot, 'playwright-suite', '.tmp-runs');
     fs.mkdirSync(tmpRoot, { recursive: true });
     const tmpDir = fs.mkdtempSync(path.join(tmpRoot, 'pw-standalone-'));
     try {
@@ -183,11 +185,11 @@ describe('ST-03: Local Maintainable Playwright Script (.spec.ts) & Per-API Mini-
         'utf-8',
       );
 
-      const cliPath = path.resolve(process.cwd(), 'node_modules/@playwright/test/cli.js');
+      const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
       let cliOut = '';
       const exitCode = await new Promise<number>((resolve, reject) => {
         const child = spawn(process.execPath, [cliPath, 'test', '--config', cfgFile], {
-          cwd: process.cwd(),
+          cwd: repoRoot,
           env: { ...process.env, PLAYWRIGHT_BASE_URL: targetUrl, FORCE_COLOR: '0' },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
