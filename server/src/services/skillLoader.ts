@@ -94,6 +94,7 @@ export function buildSkillBoundedPrompt(
   role: QaSkillRole,
   taskPayload: unknown,
   extraRuleLines: string[] = [],
+  payloadHeading = '## Task Input JSON',
 ): {
   role: QaSkillRole;
   skillName: string;
@@ -111,7 +112,7 @@ Follow every rule and prohibition in this SKILL.md strictly. Do not operate outs
 
 ${skill.instructions}${extraBlock}
 
-## Task Input JSON
+${payloadHeading}
 ${JSON.stringify(taskPayload)}`;
 
   return {

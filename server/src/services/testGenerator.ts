@@ -1,16 +1,24 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import { validateSuiteContracts } from './contractValidator.ts';
+import { buildSkillBoundedPrompt } from './skillLoader.ts';
 import type {
   AiProvider,
   DependencyFootprint,
   ExecutionStep,
   FieldConstraint,
   HttpMethod,
+  IstqbCoverageReport,
+  IstqbOperationObligations,
+  IstqbTechnique,
   OperationTouchpoint,
   ParsedOperation,
   PrerequisiteRecipe,
+  QaReviewFinding,
+  QaReviewReport,
   SpecRecord,
+  SrsCoverageReport,
+  SrsRequirement,
   TestAssertion,
   TestCase,
   TestCategory,
@@ -731,9 +739,16 @@ export async function runZeroCostAiStructuredJson(
   const timeoutMs = options.timeoutMs ?? 25000;
 
   function validateResponse(text: string) {
-    const items: unknown = JSON.parse(text);
-    if (!Array.isArray(items)) throw new Error('Expected an AI response array.');
-    options.validateResponse?.(items);
+    const parsed: unknown = JSON.parse(text);
+    if (schema.type === 'object') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Expected an AI response object.');
+      }
+      options.validateResponse?.(parsed as unknown as unknown[]);
+      return;
+    }
+    if (!Array.isArray(parsed)) throw new Error('Expected an AI response array.');
+    options.validateResponse?.(parsed);
   }
 
   // Ignore invalid entries written by earlier versions.
@@ -871,14 +886,13 @@ export async function refineRecipesWithAi(
       .digest('hex')
       .slice(0, 16);
 
-    const prompt = `You are an OpenAPI Stateful Precondition Analyzer.
-Review stateful operations (with 409 state hints) and their currentSetupOps.
-Only if an operation requires an additional existing mutator operation from allOpsCatalog before execution (for example populating an empty container before checkout) that is missing from currentSetupOps, return it in missingSetupOpIds. If currentSetupOps is already complete, return an empty array for missingSetupOpIds.
-Stateful Operations: ${JSON.stringify(summaryInput)}
-All Operations Catalog: ${JSON.stringify(allOpsCatalog)}`;
+    const skillPrompt = buildSkillBoundedPrompt('qa-test-data-engineer', {
+      statefulOperations: summaryInput,
+      allOperationsCatalog: allOpsCatalog,
+    });
 
     const aiRes = await runZeroCostAiStructuredJson(
-      prompt,
+      skillPrompt.prompt,
       {
         type: 'array',
         items: {
@@ -900,7 +914,7 @@ All Operations Catalog: ${JSON.stringify(allOpsCatalog)}`;
               !Array.isArray(row.missingSetupOpIds) || row.missingSetupOpIds.some(id => typeof id !== 'string');
           })) throw new Error('Invalid recipe response.');
         },
-        cacheKey: `recipes:${combinedHash}`,
+        cacheKey: `recipes:${skillPrompt.skillHash}:${combinedHash}`,
         operationHash: combinedHash,
       },
     );
@@ -1152,11 +1166,24 @@ function fillOrphanPlaceholders(
   return node;
 }
 
+export interface SchemaGenerationOptions {
+  includeExtendedIstqb?: boolean;
+}
+
+function inferDefaultIstqbTechnique(category: TestCategory): IstqbTechnique {
+  if (category === 'BOUNDARY') return 'BVA';
+  if (category === 'STATEFUL') return 'STATE_TRANSITION';
+  if (category === 'SECURITY') return 'ERROR_GUESSING';
+  return 'EP';
+}
+
 export function generateSchemaTestCases(
   spec: SpecRecord,
   recipes: PrerequisiteRecipe[],
   filterOperationIds?: string[],
+  options: SchemaGenerationOptions = {},
 ): TestCase[] {
+  const includeExtendedIstqb = Boolean(options.includeExtendedIstqb);
   const recipeMap = new Map<string, PrerequisiteRecipe>(recipes.map((r) => [r.operationId, r]));
   const now = new Date().toISOString();
   const generated: TestCase[] = [];
@@ -1200,35 +1227,42 @@ export function generateSchemaTestCases(
       partial: Omit<
         TestCase,
         'id' | 'specId' | 'stableId' | 'variant' | 'enabled' | 'dependencyFootprint' | 'createdAt' | 'updatedAt'
-      >,
+      > & { omitAuthHeader?: boolean },
     ) => {
+      const { omitAuthHeader, ...restPartial } = partial;
       // Only fall back when NO setup step extracts a referenced {{var}} (preserves real setup-chain assertions for Part 02)
       const providedVars = new Set<string>();
-      for (const s of partial.setupSteps) {
+      for (const s of restPartial.setupSteps) {
         for (const ext of s.extractions) providedVars.add(ext.variableName);
       }
-      const effectiveHeaders = buildDefaultHeaders(op, providedVars.has('authToken'));
+      const effectiveHeaders = omitAuthHeader
+        ? buildDefaultHeaders(op, false)
+        : buildDefaultHeaders(op, providedVars.has('authToken'));
       const mergedHeaders =
-        effectiveHeaders || partial.request.headers
-          ? { ...effectiveHeaders, ...partial.request.headers }
+        effectiveHeaders || restPartial.request.headers
+          ? { ...effectiveHeaders, ...restPartial.request.headers }
           : undefined;
       const sanitizedRequest: TestCase['request'] = {
-        ...partial.request,
+        ...restPartial.request,
         headers: mergedHeaders,
-        path: String(fillOrphanPlaceholders(partial.request.path, providedVars, op)),
-        query: partial.request.query
-          ? (fillOrphanPlaceholders(partial.request.query, providedVars, op) as Record<string, string>)
+        path: String(fillOrphanPlaceholders(restPartial.request.path, providedVars, op)),
+        query: restPartial.request.query
+          ? (fillOrphanPlaceholders(restPartial.request.query, providedVars, op) as Record<string, string>)
           : undefined,
         body:
-          partial.request.body !== undefined
-            ? fillOrphanPlaceholders(partial.request.body, providedVars, op)
+          restPartial.request.body !== undefined
+            ? fillOrphanPlaceholders(restPartial.request.body, providedVars, op)
             : undefined,
       };
-      const cleanPartial = { ...partial, request: sanitizedRequest };
+      const cleanPartial = {
+        ...restPartial,
+        istqbTechnique: restPartial.istqbTechnique ?? inferDefaultIstqbTechnique(restPartial.category),
+        request: sanitizedRequest,
+      };
 
-      counters[partial.category] += 1;
-      const seq = String(counters[partial.category]).padStart(3, '0');
-      const stableId = `TC-${op.operationId}-${CAT_SHORT[partial.category]}-${seq}`;
+      counters[restPartial.category] += 1;
+      const seq = String(counters[restPartial.category]).padStart(3, '0');
+      const stableId = `TC-${op.operationId}-${CAT_SHORT[restPartial.category]}-${seq}`;
       const tc: TestCase = {
         ...cleanPartial,
         id: `tc_${crypto.randomUUID().slice(0, 10)}`,
@@ -1253,6 +1287,8 @@ export function generateSchemaTestCases(
       title: `${op.summary || op.operationId} — Valid Happy Path`,
       description: `Verify ${op.method} ${op.path} succeeds (${successCode}) with dynamically provisioned prerequisites.`,
       category: 'POSITIVE',
+      istqbTechnique: 'EP',
+      istqbRuleId: 'ISTQB-EP-VALID',
       setupSteps: baseSetup,
       request: {
         method: op.method,
@@ -1281,6 +1317,8 @@ export function generateSchemaTestCases(
         title: `${op.summary} — With Query Param "${qp.name}"`,
         description: `Verify ${op.method} ${op.path} accepts valid query filter ${qp.name}=${sampleVal}.`,
         category: 'POSITIVE',
+        istqbTechnique: 'EP',
+        istqbRuleId: `ISTQB-EP-OPT-QRY:${qp.name}`,
         setupSteps: baseSetup,
         request: {
           method: op.method,
@@ -1313,6 +1351,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Boundary Minimum ${bf.name}=${bf.minimum}`,
             description: `Boundary check at minimum allowed value (${bf.name} = ${bf.minimum}).`,
             category: 'BOUNDARY',
+            istqbTechnique: 'BVA',
+            istqbRuleId: `ISTQB-BVA-NUM-MIN:${bf.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1338,6 +1378,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Boundary Below Minimum ${bf.name}=${bf.minimum - 1}`,
             description: `Boundary check below minimum (${bf.name} = ${bf.minimum - 1}) must be rejected.`,
             category: 'BOUNDARY',
+            istqbTechnique: 'BVA',
+            istqbRuleId: `ISTQB-BVA-NUM-BELOW-MIN:${bf.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1358,6 +1400,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Boundary Maximum ${bf.name}=${bf.maximum}`,
             description: `Boundary check at maximum allowed value (${bf.name} = ${bf.maximum}).`,
             category: 'BOUNDARY',
+            istqbTechnique: 'BVA',
+            istqbRuleId: `ISTQB-BVA-NUM-MAX:${bf.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1383,6 +1427,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Boundary Above Maximum ${bf.name}=${bf.maximum + 1}`,
             description: `Boundary check above maximum (${bf.name} = ${bf.maximum + 1}) must be rejected.`,
             category: 'BOUNDARY',
+            istqbTechnique: 'BVA',
+            istqbRuleId: `ISTQB-BVA-NUM-ABOVE-MAX:${bf.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1405,6 +1451,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Boundary Empty String ${bf.name} (len < ${bf.minLength})`,
             description: `Empty string violates minLength=${bf.minLength} on "${bf.name}".`,
             category: 'BOUNDARY',
+            istqbTechnique: 'BVA',
+            istqbRuleId: `ISTQB-BVA-STR-BELOW-MIN:${bf.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1424,6 +1472,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Boundary Exceeds MaxLength ${bf.name} (${bf.maxLength + 1} chars)`,
             description: `String of length ${bf.maxLength + 1} violates maxLength=${bf.maxLength} on "${bf.name}".`,
             category: 'BOUNDARY',
+            istqbTechnique: 'BVA',
+            istqbRuleId: `ISTQB-BVA-STR-ABOVE-MAX:${bf.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1447,6 +1497,8 @@ export function generateSchemaTestCases(
           title: `${op.summary} — Query "${qp.name}" Exceeds MaxLength (${qp.maxLength + 1})`,
           description: `Query parameter "${qp.name}" exceeding maxLength=${qp.maxLength} is rejected.`,
           category: 'BOUNDARY',
+          istqbTechnique: 'BVA',
+          istqbRuleId: `ISTQB-BVA-QRY-MAXLEN:${qp.name}`,
           setupSteps: baseSetup,
           request: {
             method: op.method,
@@ -1473,6 +1525,8 @@ export function generateSchemaTestCases(
           title: `${op.summary} — Missing Required Field "${bf.name}"`,
           description: `Omitting required field "${bf.name}" returns validation error.`,
           category: 'NEGATIVE',
+          istqbTechnique: 'DECISION_TABLE',
+          istqbRuleId: `ISTQB-DT-REQ-MISSING:${bf.name}`,
           setupSteps: baseSetup,
           request: {
             method: op.method,
@@ -1494,6 +1548,8 @@ export function generateSchemaTestCases(
           title: `${op.summary} — Reject Unexpected Extra Property`,
           description: `Schema sets additionalProperties=false; extra field must be rejected.`,
           category: 'NEGATIVE',
+          istqbTechnique: 'DECISION_TABLE',
+          istqbRuleId: 'ISTQB-DT-ADDPROP',
           setupSteps: baseSetup,
           request: {
             method: op.method,
@@ -1516,6 +1572,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Malformed Email Format`,
             description: `Invalid email string on "${bf.name}" returns 422.`,
             category: 'NEGATIVE',
+            istqbTechnique: 'EP',
+            istqbRuleId: `ISTQB-EP-FMT-EMAIL:${bf.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1534,6 +1592,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Malformed UUID in "${bf.name}"`,
             description: `Invalid UUID format in body field "${bf.name}" returns 422.`,
             category: 'NEGATIVE',
+            istqbTechnique: 'EP',
+            istqbRuleId: `ISTQB-EP-FMT-UUID:${bf.name}`,
             setupSteps: op.authHeader ? baseSetup : [],
             request: {
               method: op.method,
@@ -1553,6 +1613,8 @@ export function generateSchemaTestCases(
               title: `${op.summary} — Non-existent "${bf.name}" Returns 404`,
               description: `Valid random UUID that does not exist returns HTTP 404.`,
               category: 'NEGATIVE',
+              istqbTechnique: 'ERROR_GUESSING',
+              istqbRuleId: `ISTQB-EG-NOTFOUND-BODY:${bf.name}`,
               setupSteps: op.authHeader ? baseSetup : [],
               request: {
                 method: op.method,
@@ -1587,6 +1649,8 @@ export function generateSchemaTestCases(
           title: `${op.summary} — Malformed Path UUID "${firstUuidParam.name}"`,
           description: `Non-UUID value in path parameter "${firstUuidParam.name}" returns 422.`,
           category: 'NEGATIVE',
+          istqbTechnique: 'EP',
+          istqbRuleId: `ISTQB-EP-PATH-UUID:${firstUuidParam.name}`,
           setupSteps: baseSetup,
           request: {
             method: op.method,
@@ -1607,6 +1671,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Non-existent "${firstUuidParam.name}" Returns 404`,
             description: `Random unprovisioned UUID for "${firstUuidParam.name}" returns HTTP 404.`,
             category: 'NEGATIVE',
+            istqbTechnique: 'ERROR_GUESSING',
+            istqbRuleId: `ISTQB-EG-NOTFOUND-PATH:${firstUuidParam.name}`,
             setupSteps: baseSetup,
             request: {
               method: op.method,
@@ -1639,6 +1705,8 @@ export function generateSchemaTestCases(
           title: `${op.summary} — Duplicate Unique Field Conflict (409)`,
           description: `Creating the same unique record twice in the same run triggers HTTP 409 Conflict.`,
           category: 'NEGATIVE',
+          istqbTechnique: 'STATE_TRANSITION',
+          istqbRuleId: 'ISTQB-ST-DUP409',
           setupSteps: [...baseSetup, makeStepFromOperation(op, 'Seed Duplicate', Boolean(op.authHeader))],
           request: {
             method: op.method,
@@ -1669,6 +1737,8 @@ export function generateSchemaTestCases(
             title: `${op.summary} — Empty Container State Conflict (409)`,
             description: `Invoking ${op.operationId} before populating items triggers HTTP 409 Conflict.`,
             category: 'NEGATIVE',
+            istqbTechnique: 'STATE_TRANSITION',
+            istqbRuleId: 'ISTQB-ST-EMPTY409',
             setupSteps: withoutMutator,
             request: {
               method: op.method,
@@ -1698,6 +1768,8 @@ export function generateSchemaTestCases(
           title: `${op.summary} — Repeat Cancellation State Conflict (409)`,
           description: `Repeating ${op.operationId} on an already-transitioned resource returns HTTP 409.`,
           category: 'NEGATIVE',
+          istqbTechnique: 'STATE_TRANSITION',
+          istqbRuleId: 'ISTQB-ST-REPEAT409',
           setupSteps: [
             ...baseSetup,
             { ...makeStepFromOperation(op, 'First Transition', Boolean(op.authHeader)), extractions: [] },
@@ -1729,6 +1801,8 @@ export function generateSchemaTestCases(
         title: `${op.summary} — Idempotency Check (Resend Same PUT Request)`,
         description: `Sending the exact same PUT payload twice keeps the resource state consistent without duplicating lines.`,
         category: 'STATEFUL',
+        istqbTechnique: 'STATE_TRANSITION',
+        istqbRuleId: 'ISTQB-ST-IDEMPOTENT',
         setupSteps: [
           ...baseSetup,
           { ...makeStepFromOperation(op, 'First PUT', Boolean(op.authHeader)), extractions: [] },
@@ -1763,6 +1837,8 @@ export function generateSchemaTestCases(
         title: `${op.summary} — Reject Null-Byte Injection in "${nullByteField.name}"`,
         description: `Null-byte payload (\\u0000) in "${nullByteField.name}" must be rejected safely (422, not 500).`,
         category: 'SECURITY',
+        istqbTechnique: 'ERROR_GUESSING',
+        istqbRuleId: `ISTQB-EG-NULLBYTE:${nullByteField.name}`,
         setupSteps: baseSetup,
         request: {
           method: op.method,
@@ -1787,6 +1863,8 @@ export function generateSchemaTestCases(
         title: `${op.summary} — Reject SQLi Probe in Path "${uuidParamForSqli.name}"`,
         description: `SQL injection probe in UUID path parameter "${uuidParamForSqli.name}" must be rejected cleanly with 400/422 (never 500).`,
         category: 'SECURITY',
+        istqbTechnique: 'ERROR_GUESSING',
+        istqbRuleId: `ISTQB-EG-SQLI:${uuidParamForSqli.name}`,
         setupSteps: op.authHeader ? baseSetup : [],
         request: {
           method: op.method,
@@ -1798,6 +1876,188 @@ export function generateSchemaTestCases(
         source: 'SCHEMA',
       });
     }
+
+    // 6. APPEND-ONLY EXTENDED ISTQB OBLIGATIONS (preserves 100% of baseline stableIds 001..k above)
+    if (includeExtendedIstqb) {
+      if (baseBody) {
+        for (const bf of op.bodyFields) {
+          const plainString =
+            bf.type === 'string' &&
+            !bf.format &&
+            (!Array.isArray(bf.enum) || bf.enum.length === 0) &&
+            bf.constValue === undefined;
+          if (plainString && bf.minLength !== undefined && bf.minLength >= 1 && bf.minLength <= 500) {
+            pushCase({
+              operationId: op.operationId,
+              recipeId: recipe?.id,
+              useRecipeSetup: true,
+              title: `${op.summary} — Boundary Exact MinLength ${bf.name} (${bf.minLength} chars)`,
+              description: `Valid string at exact minLength=${bf.minLength} on "${bf.name}" is accepted.`,
+              category: 'BOUNDARY',
+              istqbTechnique: 'BVA',
+              istqbRuleId: 'ISTQB-BVA-STR-VALID-MIN',
+              setupSteps: baseSetup,
+              request: {
+                method: op.method,
+                path: templatedPath,
+                query: Object.keys(requiredQuery).length > 0 ? requiredQuery : undefined,
+                body: { ...baseBody, [bf.name]: 'a'.repeat(bf.minLength) },
+              },
+              assertions: [
+                {
+                  id: `asrt_${crypto.randomUUID().slice(0, 6)}`,
+                  type: 'STATUS_CODE',
+                  expected: successCode,
+                  description: `Exact minLength=${bf.minLength} accepted (${successCode})`,
+                },
+              ],
+              teardownSteps: baseTeardown,
+              source: 'SCHEMA',
+            });
+          }
+          if (
+            plainString &&
+            bf.maxLength !== undefined &&
+            bf.maxLength <= 500 &&
+            bf.maxLength !== bf.minLength
+          ) {
+            pushCase({
+              operationId: op.operationId,
+              recipeId: recipe?.id,
+              useRecipeSetup: true,
+              title: `${op.summary} — Boundary Exact MaxLength ${bf.name} (${bf.maxLength} chars)`,
+              description: `Valid string at exact maxLength=${bf.maxLength} on "${bf.name}" is accepted.`,
+              category: 'BOUNDARY',
+              istqbTechnique: 'BVA',
+              istqbRuleId: 'ISTQB-BVA-STR-VALID-MAX',
+              setupSteps: baseSetup,
+              request: {
+                method: op.method,
+                path: templatedPath,
+                query: Object.keys(requiredQuery).length > 0 ? requiredQuery : undefined,
+                body: { ...baseBody, [bf.name]: 'a'.repeat(bf.maxLength) },
+              },
+              assertions: [
+                {
+                  id: `asrt_${crypto.randomUUID().slice(0, 6)}`,
+                  type: 'STATUS_CODE',
+                  expected: successCode,
+                  description: `Exact maxLength=${bf.maxLength} accepted (${successCode})`,
+                },
+              ],
+              teardownSteps: baseTeardown,
+              source: 'SCHEMA',
+            });
+          }
+
+          if (Array.isArray(bf.enum) && bf.enum.length > 0) {
+            pushCase({
+              operationId: op.operationId,
+              recipeId: recipe?.id,
+              useRecipeSetup: true,
+              title: `${op.summary} — Invalid Enum Value on "${bf.name}"`,
+              description: `Out-of-domain enum value on "${bf.name}" is rejected with 400/422.`,
+              category: 'NEGATIVE',
+              istqbTechnique: 'EP',
+              istqbRuleId: 'ISTQB-EP-ENUM-INVALID',
+              setupSteps: baseSetup,
+              request: {
+                method: op.method,
+                path: templatedPath,
+                body: { ...baseBody, [bf.name]: '__INVALID_ENUM_VALUE__' },
+              },
+              assertions: makeValidationErrorAssertion(),
+              teardownSteps: [],
+              source: 'SCHEMA',
+            });
+          }
+        }
+      }
+
+      for (const qp of op.queryParams) {
+        if (qp.type === 'integer' || qp.type === 'number') {
+          if (qp.minimum !== undefined) {
+            pushCase({
+              operationId: op.operationId,
+              recipeId: recipe?.id,
+              useRecipeSetup: true,
+              title: `${op.summary} — Query "${qp.name}" Below Minimum (${qp.minimum - 1})`,
+              description: `Query parameter "${qp.name}" below minimum=${qp.minimum} is rejected.`,
+              category: 'BOUNDARY',
+              istqbTechnique: 'BVA',
+              istqbRuleId: 'ISTQB-BVA-QRY-NUM-MIN',
+              setupSteps: baseSetup,
+              request: {
+                method: op.method,
+                path: templatedPath,
+                query: { ...requiredQuery, [qp.name]: String(qp.minimum - 1) },
+                body: baseBody,
+              },
+              assertions: makeValidationErrorAssertion(),
+              teardownSteps: [],
+              source: 'SCHEMA',
+            });
+          }
+          if (qp.maximum !== undefined) {
+            pushCase({
+              operationId: op.operationId,
+              recipeId: recipe?.id,
+              useRecipeSetup: true,
+              title: `${op.summary} — Query "${qp.name}" Above Maximum (${qp.maximum + 1})`,
+              description: `Query parameter "${qp.name}" above maximum=${qp.maximum} is rejected.`,
+              category: 'BOUNDARY',
+              istqbTechnique: 'BVA',
+              istqbRuleId: 'ISTQB-BVA-QRY-NUM-MAX',
+              setupSteps: baseSetup,
+              request: {
+                method: op.method,
+                path: templatedPath,
+                query: { ...requiredQuery, [qp.name]: String(qp.maximum + 1) },
+                body: baseBody,
+              },
+              assertions: makeValidationErrorAssertion(),
+              teardownSteps: [],
+              source: 'SCHEMA',
+            });
+          }
+        }
+      }
+
+      if (
+        op.authHeader &&
+        (op.responseStatuses.includes('401') || op.responseStatuses.includes('403'))
+      ) {
+        const expectedAuthCode = op.responseStatuses.includes('401') ? 401 : 403;
+        pushCase({
+          operationId: op.operationId,
+          recipeId: recipe?.id,
+          useRecipeSetup: false,
+          omitAuthHeader: true,
+          title: `${op.summary} — Missing Authorization Token (${expectedAuthCode})`,
+          description: `Request without ${op.authHeader.headerName} header is rejected with HTTP ${expectedAuthCode}.`,
+          category: 'SECURITY',
+          istqbTechnique: 'DECISION_TABLE',
+          istqbRuleId: 'ISTQB-DT-AUTH-MISSING',
+          setupSteps: [],
+          request: {
+            method: op.method,
+            path: templatedPath,
+            query: Object.keys(requiredQuery).length > 0 ? requiredQuery : undefined,
+            body: baseBody,
+          },
+          assertions: [
+            {
+              id: `asrt_${crypto.randomUUID().slice(0, 6)}`,
+              type: 'STATUS_CODE',
+              expected: expectedAuthCode,
+              description: `Unauthenticated call rejected with HTTP ${expectedAuthCode}`,
+            },
+          ],
+          teardownSteps: [],
+          source: 'SCHEMA',
+        });
+      }
+    }
   }
 
   // Stage 2 Pre-Execution Gate: validate every generated schema test and attach OpenAPI Response JSON Schema assertions
@@ -1807,9 +2067,97 @@ export function generateSchemaTestCases(
   }).testCases;
 }
 
+export function computeIstqbObligationCoverage(
+  spec: SpecRecord,
+  testCases: TestCase[],
+  options: SchemaGenerationOptions = {},
+): IstqbCoverageReport {
+  const recipes = synthesizePrerequisiteRecipes(spec);
+  const referenceObligations = generateSchemaTestCases(spec, recipes, undefined, options);
+  const techniqueTotals: Record<IstqbTechnique, number> = {
+    EP: 0,
+    BVA: 0,
+    DECISION_TABLE: 0,
+    STATE_TRANSITION: 0,
+    ERROR_GUESSING: 0,
+  };
+
+  let totalApplicable = 0;
+  let totalCovered = 0;
+
+  const operations: IstqbOperationObligations[] = spec.operations.map((op) => {
+    const opRef = referenceObligations.filter((t) => t.operationId === op.operationId);
+    const opActual = testCases.filter((t) => t.operationId === op.operationId && t.enabled !== false);
+    const applicableRules = Array.from(
+      new Set(opRef.map((t) => t.istqbRuleId || `${t.istqbTechnique}:${t.stableId}`)),
+    );
+    const actualRuleSet = new Set(
+      opActual
+        .map((t) => t.istqbRuleId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+    const actualTitles = new Set(opActual.map((t) => t.title.toLowerCase()));
+
+    const coveredRules: string[] = [];
+    const missingRules: string[] = [];
+    for (const refTc of opRef) {
+      const rid = refTc.istqbRuleId || `${refTc.istqbTechnique}:${refTc.stableId}`;
+      if (coveredRules.includes(rid) || missingRules.includes(rid)) continue;
+      if (actualRuleSet.has(rid) || actualTitles.has(refTc.title.toLowerCase())) {
+        coveredRules.push(rid);
+      } else {
+        missingRules.push(rid);
+      }
+    }
+
+    const techniqueCounts: Record<IstqbTechnique, number> = {
+      EP: 0,
+      BVA: 0,
+      DECISION_TABLE: 0,
+      STATE_TRANSITION: 0,
+      ERROR_GUESSING: 0,
+    };
+    for (const tc of opActual) {
+      const tech = tc.istqbTechnique ?? inferDefaultIstqbTechnique(tc.category);
+      techniqueCounts[tech] += 1;
+      techniqueTotals[tech] += 1;
+    }
+
+    const appLen = applicableRules.length;
+    const covLen = coveredRules.length;
+    totalApplicable += appLen;
+    totalCovered += covLen;
+
+    return {
+      operationId: op.operationId,
+      method: op.method,
+      path: op.path,
+      applicableRules,
+      coveredRules,
+      missingRules,
+      totalApplicable: appLen,
+      totalCovered: covLen,
+      coveragePct: appLen > 0 ? Math.round((covLen / appLen) * 1000) / 10 : 100,
+      techniqueCounts,
+    };
+  });
+
+  return {
+    specId: spec.id,
+    totalApplicable,
+    totalCovered,
+    overallCoveragePct:
+      totalApplicable > 0 ? Math.round((totalCovered / totalApplicable) * 1000) / 10 : 100,
+    techniqueTotals,
+    operations,
+  };
+}
+
 export interface HybridGenerationOptions extends ZeroCostAiCallOptions {
   mode?: 'HYBRID' | 'AI_ONLY' | 'SCHEMA_ONLY';
   operationIds?: string[];
+  includeExtendedIstqb?: boolean;
+  srsRequirements?: SrsRequirement[];
 }
 
 export async function generateHybridTestSuite(
@@ -1830,7 +2178,9 @@ export async function generateHybridTestSuite(
   const schemaTests =
     mode === 'AI_ONLY'
       ? []
-      : generateSchemaTestCases(spec, recipes, options.operationIds);
+      : generateSchemaTestCases(spec, recipes, options.operationIds, {
+          includeExtendedIstqb: options.includeExtendedIstqb,
+        });
 
   if (mode === 'SCHEMA_ONLY' || !hasAnyProvider) {
     return {
@@ -1888,28 +2238,43 @@ export async function generateHybridTestSuite(
       title: string;
       description: string;
       category: TestCategory;
+      istqbTechnique?: IstqbTechnique;
       pathOverride?: string;
       bodyJson?: string;
       expectedStatus: number;
     };
 
+    const VALID_TECHNIQUES = new Set<IstqbTechnique>([
+      'EP',
+      'BVA',
+      'DECISION_TABLE',
+      'STATE_TRANSITION',
+      'ERROR_GUESSING',
+    ]);
+
     const parsedAi: AiCase[] = [];
     const sources: string[] = [];
     const failedOperationIds: string[] = [];
     for (const batch of batches) {
-      const prompt = `You are a Senior API Contract Test Architect.
-Generate concise, high-value semantic API test cases across POSITIVE, NEGATIVE, and BOUNDARY categories for the following OpenAPI operations (up to 3 cases per operation, covering each of the three categories where supported).
-Rules:
-1. If you supply "pathOverride", it MUST include the FULL endpoint path starting with "/" (matching op.path structure, e.g. "/api/v1/products?sku=MUG-01" or "/api/v1/orders/{{$randomUuid}}"). NEVER return bare IDs like "1" and NEVER include "{{baseUrl}}" or "https://...".
-2. Use only the setupVariables listed for the current operation, with double braces, or built-in variables {{$uniqueEmail}}, {{$randomUuid}}, {{$runId}}.
-3. For POSITIVE tests (and valid BOUNDARY tests at exact min/max limits), expectedStatus MUST be chosen from that operation's 2xx responseStatuses list (201 if listed, else 200).
-4. For invalid NEGATIVE or out-of-range BOUNDARY tests (missing required field, malformed format, value < minimum or > maximum), set expectedStatus to 422 (or 400); for non-existent resource lookup using {{$randomUuid}}, set expectedStatus to 404 ONLY if "404" is in responseStatuses.
-5. Keep JSON array fields (such as photoUrls or array request bodies) strictly as JSON arrays, never strings; for non-201 POST endpoints with an integer id property, include a positive integer id.
-6. Because each AI test executes a single target HTTP call on top of the operation's standard happy-path setup recipe, do NOT generate multi-step 409 state-conflict scenarios (like duplicate email, empty cart checkout, or double cancellation) that require altered setup histories.
-Operations JSON:
-${JSON.stringify(batch)}`;
+      const batchOpPaths = new Set(batch.map((b) => b.path.toLowerCase()));
+      const matchingSrs = (options.srsRequirements ?? [])
+        .filter((r) => !r.expectedPathPattern || batchOpPaths.has(r.expectedPathPattern.toLowerCase()))
+        .map((r) => ({ code: r.code, title: r.title, businessRules: r.businessRules }));
+
+      const extraSrsLines =
+        matchingSrs.length > 0
+          ? [`Incorporate SRS business rules where applicable: ${JSON.stringify(matchingSrs)}`]
+          : [];
+
+      const skillPrompt = buildSkillBoundedPrompt(
+        'qa-testcase-generator',
+        batch,
+        extraSrsLines,
+        'Operations JSON:',
+      );
+      const prompt = skillPrompt.prompt;
       const hash = crypto.createHash('sha256').update(JSON.stringify([
-        prompt, options.provider, options.model, providers.openAiModel, providers.openAiBaseUrl,
+        skillPrompt.skillHash, prompt, options.provider, options.model, providers.openAiModel, providers.openAiBaseUrl,
       ])).digest('hex');
       const ids = new Set(batch.map(op => op.operationId));
       try {
@@ -1925,6 +2290,10 @@ ${JSON.stringify(batch)}`;
                 title: { type: 'string' },
                 description: { type: 'string' },
                 category: { type: 'string', enum: ['POSITIVE', 'NEGATIVE', 'BOUNDARY', 'STATEFUL', 'SECURITY'] },
+                istqbTechnique: {
+                  type: 'string',
+                  enum: ['EP', 'BVA', 'DECISION_TABLE', 'STATE_TRANSITION', 'ERROR_GUESSING'],
+                },
                 pathOverride: { type: 'string' },
                 bodyJson: { type: 'string' },
                 expectedStatus: { type: 'integer' },
@@ -1933,7 +2302,7 @@ ${JSON.stringify(batch)}`;
           },
           {
             ...options,
-            cacheKey: `suite:${hash}`,
+            cacheKey: `suite:${skillPrompt.skillHash}:${hash}`,
             operationHash: hash,
             validateResponse: items => {
               if (!items.length) throw new Error('Empty AI response.');
@@ -1942,6 +2311,7 @@ ${JSON.stringify(batch)}`;
                 if (!row || !ids.has(row.operationId) || typeof row.title !== 'string' ||
                     !row.title.trim() || typeof row.description !== 'string' ||
                     !['POSITIVE', 'NEGATIVE', 'BOUNDARY', 'STATEFUL', 'SECURITY'].includes(row.category) ||
+                    (row.istqbTechnique !== undefined && !VALID_TECHNIQUES.has(row.istqbTechnique)) ||
                     !Number.isInteger(row.expectedStatus) || row.expectedStatus < 100 || row.expectedStatus > 599 ||
                     (row.pathOverride !== undefined && typeof row.pathOverride !== 'string') ||
                     (row.bodyJson !== undefined && typeof row.bodyJson !== 'string')) {
@@ -2045,6 +2415,11 @@ ${JSON.stringify(batch)}`;
               },
             ];
 
+      const resolvedTechnique =
+        item.istqbTechnique && VALID_TECHNIQUES.has(item.istqbTechnique)
+          ? item.istqbTechnique
+          : inferDefaultIstqbTechnique(cat);
+
       const partial = {
         operationId: op.operationId,
         recipeId: recipe?.id,
@@ -2052,6 +2427,8 @@ ${JSON.stringify(batch)}`;
         title: `[AI] ${item.title}`,
         description: item.description,
         category: cat,
+        istqbTechnique: resolvedTechnique,
+        istqbRuleId: `ISTQB-AI-${resolvedTechnique}`,
         setupSteps: activeSetup,
         request: {
           method: op.method,
@@ -2108,4 +2485,186 @@ ${JSON.stringify(batch)}`;
       aiNote: `AI call failed (${msg}); fell back cleanly to ${schemaTests.length} validated Schema-Rule tests.`,
     };
   }
+}
+
+export async function reviewTestSuiteWithSeniorSkill(
+  spec: SpecRecord,
+  testCases: TestCase[],
+  rtmReport?: SrsCoverageReport,
+  options: ZeroCostAiCallOptions = {},
+): Promise<QaReviewReport> {
+  const istqbCov = computeIstqbObligationCoverage(spec, testCases, { includeExtendedIstqb: true });
+  const findings: QaReviewFinding[] = [];
+  const enabledTests = testCases.filter((t) => t.enabled !== false);
+
+  for (const opCov of istqbCov.operations) {
+    const opTests = enabledTests.filter((t) => t.operationId === opCov.operationId);
+    if (opTests.length === 0) {
+      findings.push({
+        severity: 'HIGH',
+        ruleCode: 'ISTQB-OP-UNCOVERED',
+        operationId: opCov.operationId,
+        message: `Operation ${opCov.method} ${opCov.path} (${opCov.operationId}) has zero enabled test cases.`,
+        suggestion: 'Run ISTQB Rule-Based or Hybrid generation for this operation.',
+      });
+      continue;
+    }
+    if (opCov.missingRules.length > 0) {
+      findings.push({
+        severity: 'MEDIUM',
+        ruleCode: 'ISTQB-OBLIGATION-GAP',
+        operationId: opCov.operationId,
+        message: `Operation ${opCov.operationId} covers ${opCov.totalCovered}/${opCov.totalApplicable} ISTQB obligations (missing: ${opCov.missingRules.slice(0, 4).join(', ')}).`,
+        suggestion: 'Enable Extended ISTQB Rules when generating tests to fill remaining EP/BVA/Decision Table partitions.',
+      });
+    }
+  }
+
+  for (const tc of enabledTests) {
+    if (tc.category === 'POSITIVE') {
+      const hasDeepAssertion = tc.assertions.some(
+        (a) => a.type !== 'STATUS_CODE' && a.type !== 'STATUS_IN',
+      );
+      if (!hasDeepAssertion) {
+        findings.push({
+          severity: 'MEDIUM',
+          ruleCode: 'ISTQB-ASSERT-SHALLOW',
+          operationId: tc.operationId,
+          testStableId: tc.stableId,
+          message: `${tc.stableId} only asserts HTTP status code without verifying response schema or business fields.`,
+          suggestion: 'Run Stage 2 Validate to attach JSON_SCHEMA assertions or add JSON_PATH / SUM_EQUALS / PRODUCT_EQUALS checks.',
+        });
+      }
+    }
+  }
+
+  if (rtmReport) {
+    for (const row of rtmReport.rows) {
+      if (row.status === 'RULE_GAP' && row.linkedTestStableIds.length === 0) {
+        findings.push({
+          severity: 'HIGH',
+          ruleCode: 'SRS-RULE-GAP',
+          operationId: row.operationIds[0],
+          message: `SRS requirement ${row.requirementCode} (${row.requirementTitle}) has uncovered business rules: ${row.missingRules.join('; ')}.`,
+          suggestion: row.suggestedAction || 'Generate SRS Rule Gap tests from the SRS Traceability panel.',
+        });
+      } else if (row.status === 'MISSING_API') {
+        findings.push({
+          severity: 'HIGH',
+          ruleCode: 'SRS-MISSING-API',
+          message: `SRS requirement ${row.requirementCode} (${row.requirementTitle}) has no matching endpoint in Swagger.`,
+          suggestion: 'Escalate missing endpoint implementation to backend developers before production sign-off.',
+        });
+      }
+    }
+  }
+
+  const penalty = findings.reduce(
+    (acc, f) => acc + (f.severity === 'HIGH' ? 14 : f.severity === 'MEDIUM' ? 6 : 2),
+    0,
+  );
+  const scorePct = Math.max(0, Math.min(100, Math.round(istqbCov.overallCoveragePct * 0.6 + Math.max(0, 40 - penalty))));
+
+  const providers = resolveProviders(options);
+  const hasAnyProvider = providers.keys.length > 0 || Boolean(providers.openAiBaseUrl);
+  let summary = `Deterministic QA Senior Audit: ${istqbCov.overallCoveragePct}% ISTQB obligation coverage across ${spec.operations.length} operations (${findings.length} finding(s)).`;
+  let usedAi = false;
+
+  if (hasAnyProvider) {
+    try {
+      const validOpIds = new Set(spec.operations.map((o) => o.operationId));
+      const validStableIds = new Set(enabledTests.map((t) => t.stableId));
+      const digestPayload = {
+        istqbCoverage: istqbCov.operations.map((o) => ({
+          operationId: o.operationId,
+          coveragePct: o.coveragePct,
+          missingRules: o.missingRules.slice(0, 5),
+        })),
+        testsDigest: enabledTests.slice(0, 40).map((t) => ({
+          stableId: t.stableId,
+          operationId: t.operationId,
+          category: t.category,
+          istqbTechnique: t.istqbTechnique,
+          assertionTypes: t.assertions.map((a) => a.type),
+          requirementIds: t.requirementIds ?? [],
+        })),
+        srsGaps: rtmReport?.rows.filter((r) => r.status === 'RULE_GAP' || r.status === 'MISSING_API') ?? [],
+        baselineFindingsCount: findings.length,
+      };
+      const skillPrompt = buildSkillBoundedPrompt('qa-senior-reviewer', digestPayload);
+      const digestHash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([skillPrompt.skillHash, digestPayload]))
+        .digest('hex')
+        .slice(0, 16);
+
+      const aiRes = await runZeroCostAiStructuredJson(
+        skillPrompt.prompt,
+        {
+          type: 'object',
+          required: ['summary', 'findings'],
+          properties: {
+            summary: { type: 'string' },
+            findings: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['severity', 'ruleCode', 'message', 'suggestion'],
+                properties: {
+                  severity: { type: 'string', enum: ['HIGH', 'MEDIUM', 'LOW'] },
+                  ruleCode: { type: 'string' },
+                  operationId: { type: 'string' },
+                  testStableId: { type: 'string' },
+                  message: { type: 'string' },
+                  suggestion: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        {
+          ...options,
+          cacheKey: `senior_review:${skillPrompt.skillHash}:${digestHash}`,
+          operationHash: digestHash,
+          validateResponse: (raw) => {
+            const obj = raw as unknown as { summary?: unknown; findings?: unknown[] };
+            if (!obj || typeof obj.summary !== 'string' || !Array.isArray(obj.findings)) {
+              throw new Error('Invalid QA senior review JSON.');
+            }
+          },
+        },
+      );
+      const parsed = JSON.parse(aiRes.text) as {
+        summary: string;
+        findings: QaReviewFinding[];
+      };
+      if (parsed.summary?.trim()) summary = parsed.summary.trim();
+      const existingKeys = new Set(
+        findings.map((f) => `${f.ruleCode}:${f.operationId ?? ''}:${f.testStableId ?? ''}`),
+      );
+      for (const f of parsed.findings) {
+        if (f.operationId && !validOpIds.has(f.operationId)) continue;
+        if (f.testStableId && !validStableIds.has(f.testStableId)) continue;
+        if (!['HIGH', 'MEDIUM', 'LOW'].includes(f.severity)) continue;
+        const key = `${f.ruleCode}:${f.operationId ?? ''}:${f.testStableId ?? ''}`;
+        if (!existingKeys.has(key)) {
+          findings.push(f);
+          existingKeys.add(key);
+        }
+      }
+      usedAi = true;
+    } catch {
+      // Deterministic audit remains authoritative if AI provider fails
+    }
+  }
+
+  return {
+    specId: spec.id,
+    scorePct,
+    summary,
+    findings,
+    skillRoleUsed: 'qa-senior-reviewer',
+    usedAi,
+    reviewedAt: new Date().toISOString(),
+  };
 }
