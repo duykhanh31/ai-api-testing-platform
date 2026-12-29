@@ -9,12 +9,23 @@ import {
 } from '../services/openapiParser.ts';
 import {
   buildDependencyFootprint,
+  computeIstqbObligationCoverage,
   computeOperationSchemaHash,
   generateHybridTestSuite,
   generateSchemaTestCases,
   refineRecipesWithAi,
+  reviewTestSuiteWithSeniorSkill,
   synthesizePrerequisiteRecipes,
 } from '../services/testGenerator.ts';
+import {
+  listAllQaSkills,
+  loadBundledSrsTemplate,
+} from '../services/skillLoader.ts';
+import {
+  buildSrsToSwaggerRtm,
+  extractSrsRequirements,
+  synthesizeGapTestsFromRtm,
+} from '../services/srsMapper.ts';
 import {
   validateSuiteContracts,
   validateTestCaseContract,
@@ -77,6 +88,18 @@ export function createApiRouter(store: PlatformStore): Router {
 
   router.get('/health', (_req, res) => {
     res.json({ status: 'ok', ai: store.getAiSettings() });
+  });
+
+  router.get('/skills', (_req, res) => {
+    res.json({
+      skills: listAllQaSkills().map(({ role, name, version, description, sha256 }) => ({
+        role,
+        name,
+        version,
+        description,
+        sha256,
+      })),
+    });
   });
 
   // Zero-Cost Multi-Model / Multi-Key / Local OpenAI-Compatible AI Settings
@@ -302,6 +325,153 @@ export function createApiRouter(store: PlatformStore): Router {
     }
   });
 
+  // SRS Document Import & Requirements Traceability Matrix (SDLC Gate)
+  router.get('/specs/:specId/srs', (req, res) => {
+    const spec = store.getSpec(req.params.specId);
+    if (!spec) {
+      res.status(404).json({ error: 'Spec not found' });
+      return;
+    }
+    const bundle = store.getSrsBundleForSpec(spec.id);
+    if (!bundle) {
+      res.json({ srs: null, coverageReport: null });
+      return;
+    }
+    const freshReport = buildSrsToSwaggerRtm(bundle.srs, spec, store.listTestCases(spec.id));
+    store.saveSrsCoverageReport(bundle.srs.id, freshReport);
+    res.json({ srs: bundle.srs, coverageReport: freshReport });
+  });
+
+  router.post('/specs/:specId/srs', async (req, res) => {
+    try {
+      const spec = store.getSpec(req.params.specId);
+      if (!spec) {
+        res.status(404).json({ error: 'Spec not found' });
+        return;
+      }
+      const { rawContent, title, template } = req.body ?? {};
+      let resolvedTitle = typeof title === 'string' && title.trim() ? title.trim() : `${spec.title} — SRS`;
+      let resolvedContent = typeof rawContent === 'string' ? rawContent : '';
+
+      if (!resolvedContent.trim() && (template === 'minishop' || template === 'commerce')) {
+        const bundled = loadBundledSrsTemplate(template);
+        resolvedTitle = bundled.title;
+        resolvedContent = bundled.content;
+      }
+      if (!resolvedContent.trim()) {
+        res.status(400).json({ error: 'Provide SRS Markdown/JSON text or select a bundled SRS template.' });
+        return;
+      }
+
+      const extracted = await extractSrsRequirements(resolvedContent, spec, buildAiCallOptions());
+      const srsDoc = {
+        id: `srs_${crypto.randomUUID().slice(0, 10)}`,
+        specId: spec.id,
+        title: resolvedTitle,
+        rawContent: resolvedContent,
+        mappingStatus: 'DRAFT' as const,
+        requirements: extracted.requirements,
+        importedAt: new Date().toISOString(),
+      };
+      const coverageReport = buildSrsToSwaggerRtm(srsDoc, spec, store.listTestCases(spec.id));
+      store.saveSrsDocument(srsDoc, coverageReport);
+
+      res.json({ srs: srsDoc, coverageReport, usedAi: extracted.usedAi });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/specs/:specId/srs/approve', (req, res) => {
+    const spec = store.getSpec(req.params.specId);
+    if (!spec) {
+      res.status(404).json({ error: 'Spec not found' });
+      return;
+    }
+    const approved = store.approveSrsMapping(spec.id);
+    if (!approved) {
+      res.status(404).json({ error: 'Import an SRS document for this specification first.' });
+      return;
+    }
+    const freshReport = buildSrsToSwaggerRtm(approved.srs, spec, store.listTestCases(spec.id));
+    store.saveSrsCoverageReport(approved.srs.id, freshReport);
+    res.json({ srs: approved.srs, coverageReport: freshReport });
+  });
+
+  router.post('/specs/:specId/srs/generate-gap-tests', (req, res) => {
+    const spec = store.getSpec(req.params.specId);
+    if (!spec) {
+      res.status(404).json({ error: 'Spec not found' });
+      return;
+    }
+    const bundle = store.getSrsBundleForSpec(spec.id);
+    if (!bundle) {
+      res.status(404).json({ error: 'Import an SRS document for this specification first.' });
+      return;
+    }
+    let recipes = store.listRecipes(spec.id);
+    if (recipes.length === 0 && spec.operations.length > 0) {
+      recipes = synthesizePrerequisiteRecipes(spec);
+      store.saveRecipes(recipes);
+    }
+    const existingTests = store.listTestCases(spec.id);
+    const { addedTests, updatedExisting } = synthesizeGapTestsFromRtm(
+      spec,
+      recipes,
+      bundle.srs,
+      existingTests,
+    );
+    store.transaction(() => {
+      for (const tc of updatedExisting) store.upsertTestCase(tc);
+      for (const tc of addedTests) store.upsertTestCase(tc);
+    });
+    const nextTests = store.listTestCases(spec.id);
+    const coverageReport = buildSrsToSwaggerRtm(bundle.srs, spec, nextTests);
+    store.saveSrsCoverageReport(bundle.srs.id, coverageReport);
+
+    res.json({
+      addedCount: addedTests.length,
+      testCases: nextTests,
+      coverageReport,
+    });
+  });
+
+  // ISTQB Obligation Coverage & QA Senior Review (SKILL.md)
+  router.get('/specs/:specId/istqb-coverage', (req, res) => {
+    const spec = store.getSpec(req.params.specId);
+    if (!spec) {
+      res.status(404).json({ error: 'Spec not found' });
+      return;
+    }
+    const includeExtendedIstqb = req.query.extended !== 'false';
+    const report = computeIstqbObligationCoverage(spec, store.listTestCases(spec.id), {
+      includeExtendedIstqb,
+    });
+    res.json({ report });
+  });
+
+  router.post('/specs/:specId/tests/senior-review', async (req, res) => {
+    try {
+      const spec = store.getSpec(req.params.specId);
+      if (!spec) {
+        res.status(404).json({ error: 'Spec not found' });
+        return;
+      }
+      const srsBundle = store.getSrsBundleForSpec(spec.id);
+      const tests = store.listTestCases(spec.id);
+      const freshRtm = srsBundle ? buildSrsToSwaggerRtm(srsBundle.srs, spec, tests) : undefined;
+      const review = await reviewTestSuiteWithSeniorSkill(
+        spec,
+        tests,
+        freshRtm,
+        buildAiCallOptions(),
+      );
+      res.json({ review });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // Stage 1: GENERATE & Stage 2: VALIDATE Test Cases
   router.get('/specs/:specId/tests', (req, res) => {
     res.json({ testCases: store.listTestCases(req.params.specId) });
@@ -314,7 +484,9 @@ export function createApiRouter(store: PlatformStore): Router {
         res.status(404).json({ error: 'Spec not found' });
         return;
       }
-      const { mode, operationIds, preserveExistingAi, forceRefreshAi } = req.body ?? {};
+      const { mode, operationIds, preserveExistingAi, forceRefreshAi, includeExtendedIstqb } = req.body ?? {};
+      const extIstqb = Boolean(includeExtendedIstqb);
+      const latestSrs = store.getLatestSrsForSpec(spec.id);
       if (Array.isArray(operationIds) && !operationIds.length) {
         res.status(400).json({ error: 'Select at least one operation.' });
         return;
@@ -364,7 +536,9 @@ export function createApiRouter(store: PlatformStore): Router {
             .filter((t) => t.source === 'AI' || t.source === 'HYBRID')
             .map((t) => t.operationId),
         );
-        const schemaOnlyTests = generateSchemaTestCases(spec, recipes, targetOpIds);
+        const schemaOnlyTests = generateSchemaTestCases(spec, recipes, targetOpIds, {
+          includeExtendedIstqb: extIstqb,
+        });
         const candidateOpsForAi = (targetOpIds ?? spec.operations.map((o) => o.operationId)).filter(
           (opId) => !opsWithAi.has(opId),
         );
@@ -378,6 +552,8 @@ export function createApiRouter(store: PlatformStore): Router {
             ...aiOpts,
             mode: 'HYBRID',
             operationIds: candidateOpsForAi,
+            includeExtendedIstqb: extIstqb,
+            srsRequirements: latestSrs?.requirements,
           });
           newAiTests = aiRes.testCases.filter((t) => t.source === 'AI' || t.source === 'HYBRID');
           usedAi = aiRes.usedAi;
@@ -399,6 +575,8 @@ export function createApiRouter(store: PlatformStore): Router {
         ...aiOpts,
         mode: mode || 'HYBRID',
         operationIds: targetOpIds,
+        includeExtendedIstqb: extIstqb,
+        srsRequirements: latestSrs?.requirements,
       });
 
       const failed = new Set(result.failedOperationIds);
