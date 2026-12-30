@@ -11,6 +11,7 @@ import {
   scanSrsToOpenApiSpec,
   updateOperationEndpointInSpec,
 } from '../services/srsApiScanner.ts';
+import { handleSpecSandboxRequest } from '../services/srsSandbox.ts';
 import {
   buildDependencyFootprint,
   computeIstqbObligationCoverage,
@@ -222,14 +223,29 @@ export function createApiRouter(store: PlatformStore): Router {
     }
   });
 
+  // Built-in Stateful OpenAPI Contract Sandbox for SRS-scanned projects
+  router.all('/sandbox/:specId/*subpath', (req, res) => {
+    const spec = store.getSpec(String(req.params.specId));
+    if (!spec) {
+      res.status(404).json({ error: 'Sandbox specification not found.' });
+      return;
+    }
+    const rawSub = (req.params as unknown as { subpath?: string | string[] }).subpath;
+    const subPath = Array.isArray(rawSub) ? rawSub.join('/') : String(rawSub || '');
+    handleSpecSandboxRequest(spec, req, res, subPath);
+  });
+
   // Standalone SRS / Requirement Import -> Scans Functional Requirements & Validation Matrices into API Operations
   router.post('/specs/import-srs', async (req, res) => {
     try {
       const { rawContent, title, baseUrlOverride, versionLabel } = req.body ?? {};
+      const localPort = req.socket.localPort || 3001;
+      const sandboxOrigin = `http://127.0.0.1:${localPort}`;
       const scanned = await scanSrsToOpenApiSpec({
         rawContent: typeof rawContent === 'string' ? rawContent : '',
         title: typeof title === 'string' ? title : undefined,
         baseUrlOverride: typeof baseUrlOverride === 'string' ? baseUrlOverride : undefined,
+        sandboxOrigin,
         versionLabel: typeof versionLabel === 'string' ? versionLabel : undefined,
         aiOptions: buildAiCallOptions(),
       });
@@ -646,8 +662,13 @@ export function createApiRouter(store: PlatformStore): Router {
       return;
     }
     const includeExtendedIstqb = req.query.extended !== 'false';
+    const opId =
+      typeof req.query.operationId === 'string' && req.query.operationId.trim() && req.query.operationId !== 'ALL'
+        ? req.query.operationId.trim()
+        : undefined;
     const report = computeIstqbObligationCoverage(spec, store.listTestCases(spec.id), {
       includeExtendedIstqb,
+      operationIds: opId ? [opId] : undefined,
     });
     res.json({ report });
   });
@@ -659,6 +680,11 @@ export function createApiRouter(store: PlatformStore): Router {
         res.status(404).json({ error: 'Spec not found' });
         return;
       }
+      const opId =
+        typeof req.body?.operationId === 'string' && req.body.operationId.trim() && req.body.operationId !== 'ALL'
+          ? req.body.operationId.trim()
+          : undefined;
+      const lang = req.body?.lang === 'vi' ? 'vi' : 'en';
       const srsBundle = store.getSrsBundleForSpec(spec.id);
       const tests = store.listTestCases(spec.id);
       const freshRtm = srsBundle ? buildSrsToSwaggerRtm(srsBundle.srs, spec, tests) : undefined;
@@ -666,7 +692,11 @@ export function createApiRouter(store: PlatformStore): Router {
         spec,
         tests,
         freshRtm,
-        buildAiCallOptions(),
+        {
+          ...buildAiCallOptions(),
+          operationIds: opId ? [opId] : undefined,
+          lang,
+        },
       );
       res.json({ review });
     } catch (err) {

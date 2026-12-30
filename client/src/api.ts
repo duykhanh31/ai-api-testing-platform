@@ -235,14 +235,20 @@ export const api = {
       coverageReport: SrsCoverageReport;
     }>(`/api/specs/${specId}/srs/generate-gap-tests`, { method: 'POST' }),
 
-  getIstqbCoverage: (specId: string, extended = true) =>
+  getIstqbCoverage: (specId: string, extended = true, operationId?: string) =>
     requestJson<{ report: IstqbCoverageReport }>(
-      `/api/specs/${specId}/istqb-coverage?extended=${extended ? 'true' : 'false'}`,
+      `/api/specs/${specId}/istqb-coverage?extended=${extended ? 'true' : 'false'}${
+        operationId && operationId !== 'ALL' ? `&operationId=${encodeURIComponent(operationId)}` : ''
+      }`,
     ),
 
-  runSeniorReview: (specId: string) =>
+  runSeniorReview: (specId: string, opts?: { operationId?: string; lang?: 'en' | 'vi' }) =>
     requestJson<{ review: QaReviewReport }>(`/api/specs/${specId}/tests/senior-review`, {
       method: 'POST',
+      body: JSON.stringify({
+        operationId: opts?.operationId && opts.operationId !== 'ALL' ? opts.operationId : undefined,
+        lang: opts?.lang,
+      }),
     }),
 
   validateTests: (specId: string, autoFix = true) =>

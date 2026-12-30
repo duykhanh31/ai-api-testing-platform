@@ -167,6 +167,76 @@ describe('SRS-to-API Scanner: Standalone SRS Project Import & Per-API Test Gener
       assert.ok(testCases.length >= 25, `Expected rich ISTQB suite (>=25 cases) from scanned SRS, got ${testCases.length}`);
       assert.ok(testCases.some((t) => t.category === 'BOUNDARY'), 'Must include BVA boundary tests from Field Validation Matrix');
       assert.ok(testCases.some((t) => t.category === 'SECURITY'), 'Must include 401/Security tests from Role Matrix');
+
+      // 5. Importing SRS WITHOUT baseUrlOverride must bind to live built-in Contract Sandbox (/api/sandbox/:specId)
+      //    and execute 100% PASS (0 SETUP_ERROR, 0 FAIL) via real @playwright/test!
+      const autoSrsImp = await fetch(`${apiUrl}/api/specs/import-srs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rawContent: REAL_ECOMMERCE_QA_SRS_VI }),
+      });
+      assert.equal(autoSrsImp.status, 200);
+      const autoSrsData = (await autoSrsImp.json()) as { spec: SpecRecord };
+      assert.ok(
+        autoSrsData.spec.baseUrl.includes(`/api/sandbox/${autoSrsData.spec.id}`),
+        `Expected built-in Contract Sandbox baseUrl instead of dead localhost:3000, got ${autoSrsData.spec.baseUrl}`,
+      );
+
+      // Verify single-API generation + single-API QA Senior Review in Vietnamese
+      const singleOpGen = await fetch(`${apiUrl}/api/specs/${autoSrsData.spec.id}/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'SCHEMA_ONLY',
+          operationIds: ['createOrder'],
+          includeExtendedIstqb: true,
+        }),
+      });
+      assert.equal(singleOpGen.status, 200);
+
+      const singleCovRes = await fetch(
+        `${apiUrl}/api/specs/${autoSrsData.spec.id}/istqb-coverage?extended=true&operationId=createOrder`,
+      );
+      const singleCov = (await singleCovRes.json()) as { report: { overallCoveragePct: number } };
+      assert.equal(singleCov.report.overallCoveragePct, 100);
+
+      const singleRevRes = await fetch(`${apiUrl}/api/specs/${autoSrsData.spec.id}/tests/senior-review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operationId: 'createOrder', lang: 'vi' }),
+      });
+      const singleRev = (await singleRevRes.json()) as { review: { scorePct: number; summary: string } };
+      assert.equal(singleRev.review.scorePct, 100);
+      assert.match(singleRev.review.summary, /QA Senior/);
+
+      // Generate full suite for all scanned SRS APIs and run live via @playwright/test against built-in Contract Sandbox!
+      await fetch(`${apiUrl}/api/specs/${autoSrsData.spec.id}/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'SCHEMA_ONLY', includeExtendedIstqb: true }),
+      });
+      const runRes = await fetch(`${apiUrl}/api/specs/${autoSrsData.spec.id}/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine: 'PLAYWRIGHT' }),
+      });
+      assert.equal(runRes.status, 200);
+      const runBody = (await runRes.json()) as {
+        run: { total: number; passed: number; failed: number; setupErrors: number };
+        results: Array<{ stableId: string; verdict: string; failureReason?: string }>;
+      };
+      const nonPass = runBody.results.filter((r) => r.verdict !== 'PASS');
+      assert.equal(
+        runBody.run.setupErrors,
+        0,
+        `Expected 0 SETUP_ERROR on SRS Contract Sandbox, got: ${JSON.stringify(nonPass.slice(0, 5))}`,
+      );
+      assert.equal(
+        runBody.run.failed,
+        0,
+        `Expected 0 FAIL on SRS Contract Sandbox, got: ${JSON.stringify(nonPass.slice(0, 5))}`,
+      );
+      assert.equal(runBody.run.passed, runBody.run.total);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       store.close();

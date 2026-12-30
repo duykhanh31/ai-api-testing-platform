@@ -1168,6 +1168,7 @@ function fillOrphanPlaceholders(
 
 export interface SchemaGenerationOptions {
   includeExtendedIstqb?: boolean;
+  operationIds?: string[];
 }
 
 function inferDefaultIstqbTechnique(category: TestCategory): IstqbTechnique {
@@ -1254,8 +1255,22 @@ export function generateSchemaTestCases(
             ? fillOrphanPlaceholders(restPartial.request.body, providedVars, op)
             : undefined,
       };
+      const stepProvided = new Set<string>();
+      const sanitizedSetupSteps = restPartial.setupSteps.map((s) => {
+        const nextStep: ExecutionStep = {
+          ...s,
+          path: String(fillOrphanPlaceholders(s.path, stepProvided, op)),
+          query: s.query
+            ? (fillOrphanPlaceholders(s.query, stepProvided, op) as Record<string, string>)
+            : undefined,
+          body: s.body !== undefined ? fillOrphanPlaceholders(s.body, stepProvided, op) : undefined,
+        };
+        for (const ext of s.extractions) stepProvided.add(ext.variableName);
+        return nextStep;
+      });
       const cleanPartial = {
         ...restPartial,
+        setupSteps: sanitizedSetupSteps,
         istqbTechnique: restPartial.istqbTechnique ?? inferDefaultIstqbTechnique(restPartial.category),
         request: sanitizedRequest,
       };
@@ -1884,6 +1899,7 @@ export function generateSchemaTestCases(
           const plainString =
             bf.type === 'string' &&
             !bf.format &&
+            !bf.pattern &&
             (!Array.isArray(bf.enum) || bf.enum.length === 0) &&
             bf.constValue === undefined;
           if (plainString && bf.minLength !== undefined && bf.minLength >= 1 && bf.minLength <= 500) {
@@ -2073,7 +2089,17 @@ export function computeIstqbObligationCoverage(
   options: SchemaGenerationOptions = {},
 ): IstqbCoverageReport {
   const recipes = synthesizePrerequisiteRecipes(spec);
-  const referenceObligations = generateSchemaTestCases(spec, recipes, undefined, options);
+  const scopeSet =
+    options.operationIds && options.operationIds.length > 0 ? new Set(options.operationIds) : null;
+  const scopedOps = scopeSet
+    ? spec.operations.filter((op) => scopeSet.has(op.operationId))
+    : spec.operations;
+  const referenceObligations = generateSchemaTestCases(
+    spec,
+    recipes,
+    scopeSet ? Array.from(scopeSet) : undefined,
+    options,
+  );
   const techniqueTotals: Record<IstqbTechnique, number> = {
     EP: 0,
     BVA: 0,
@@ -2085,7 +2111,7 @@ export function computeIstqbObligationCoverage(
   let totalApplicable = 0;
   let totalCovered = 0;
 
-  const operations: IstqbOperationObligations[] = spec.operations.map((op) => {
+  const operations: IstqbOperationObligations[] = scopedOps.map((op) => {
     const opRef = referenceObligations.filter((t) => t.operationId === op.operationId);
     const opActual = testCases.filter((t) => t.operationId === op.operationId && t.enabled !== false);
     const applicableRules = Array.from(
@@ -2487,15 +2513,29 @@ export async function generateHybridTestSuite(
   }
 }
 
+export interface SeniorReviewOptions extends ZeroCostAiCallOptions {
+  operationIds?: string[];
+  lang?: 'en' | 'vi';
+}
+
 export async function reviewTestSuiteWithSeniorSkill(
   spec: SpecRecord,
   testCases: TestCase[],
   rtmReport?: SrsCoverageReport,
-  options: ZeroCostAiCallOptions = {},
+  options: SeniorReviewOptions = {},
 ): Promise<QaReviewReport> {
-  const istqbCov = computeIstqbObligationCoverage(spec, testCases, { includeExtendedIstqb: true });
+  const isVi = options.lang === 'vi';
+  const scopeIds =
+    options.operationIds && options.operationIds.length > 0 ? options.operationIds : undefined;
+  const scopeSet = scopeIds ? new Set(scopeIds) : null;
+  const istqbCov = computeIstqbObligationCoverage(spec, testCases, {
+    includeExtendedIstqb: true,
+    operationIds: scopeIds,
+  });
   const findings: QaReviewFinding[] = [];
-  const enabledTests = testCases.filter((t) => t.enabled !== false);
+  const enabledTests = testCases.filter(
+    (t) => t.enabled !== false && (!scopeSet || scopeSet.has(t.operationId)),
+  );
 
   for (const opCov of istqbCov.operations) {
     const opTests = enabledTests.filter((t) => t.operationId === opCov.operationId);
@@ -2504,8 +2544,12 @@ export async function reviewTestSuiteWithSeniorSkill(
         severity: 'HIGH',
         ruleCode: 'ISTQB-OP-UNCOVERED',
         operationId: opCov.operationId,
-        message: `Operation ${opCov.method} ${opCov.path} (${opCov.operationId}) has zero enabled test cases.`,
-        suggestion: 'Run ISTQB Rule-Based or Hybrid generation for this operation.',
+        message: isVi
+          ? `API ${opCov.method} ${opCov.path} (${opCov.operationId}) hiện chưa có bài test nào được bật.`
+          : `Operation ${opCov.method} ${opCov.path} (${opCov.operationId}) has zero enabled test cases.`,
+        suggestion: isVi
+          ? 'Hãy bấm "Sinh Bộ Test" (chế độ Hybrid hoặc Quy tắc Schema) cho API này.'
+          : 'Run ISTQB Rule-Based or Hybrid generation for this operation.',
       });
       continue;
     }
@@ -2514,8 +2558,12 @@ export async function reviewTestSuiteWithSeniorSkill(
         severity: 'MEDIUM',
         ruleCode: 'ISTQB-OBLIGATION-GAP',
         operationId: opCov.operationId,
-        message: `Operation ${opCov.operationId} covers ${opCov.totalCovered}/${opCov.totalApplicable} ISTQB obligations (missing: ${opCov.missingRules.slice(0, 4).join(', ')}).`,
-        suggestion: 'Enable Extended ISTQB Rules when generating tests to fill remaining EP/BVA/Decision Table partitions.',
+        message: isVi
+          ? `API ${opCov.operationId} mới đạt ${opCov.totalCovered}/${opCov.totalApplicable} nghĩa vụ ISTQB (còn thiếu: ${opCov.missingRules.slice(0, 4).join(', ')}).`
+          : `Operation ${opCov.operationId} covers ${opCov.totalCovered}/${opCov.totalApplicable} ISTQB obligations (missing: ${opCov.missingRules.slice(0, 4).join(', ')}).`,
+        suggestion: isVi
+          ? 'Bật tùy chọn "ISTQB Mở Rộng (EP/BVA/Auth)" và bấm Sinh Bộ Test để phủ kín các biên còn thiếu.'
+          : 'Enable Extended ISTQB Rules when generating tests to fill remaining EP/BVA/Decision Table partitions.',
       });
     }
   }
@@ -2531,8 +2579,12 @@ export async function reviewTestSuiteWithSeniorSkill(
           ruleCode: 'ISTQB-ASSERT-SHALLOW',
           operationId: tc.operationId,
           testStableId: tc.stableId,
-          message: `${tc.stableId} only asserts HTTP status code without verifying response schema or business fields.`,
-          suggestion: 'Run Stage 2 Validate to attach JSON_SCHEMA assertions or add JSON_PATH / SUM_EQUALS / PRODUCT_EQUALS checks.',
+          message: isVi
+            ? `${tc.stableId} mới chỉ kiểm tra mã HTTP mà chưa kiểm chứng cấu trúc JSON Schema hoặc dữ liệu nghiệp vụ trả về.`
+            : `${tc.stableId} only asserts HTTP status code without verifying response schema or business fields.`,
+          suggestion: isVi
+            ? 'Bấm "Kiểm Định & Tự Sửa" để tự động đính kèm kiểm tra JSON_SCHEMA hoặc thêm điều kiện JSON_PATH.'
+            : 'Run Stage 2 Validate to attach JSON_SCHEMA assertions or add JSON_PATH / SUM_EQUALS / PRODUCT_EQUALS checks.',
         });
       }
     }
@@ -2540,20 +2592,34 @@ export async function reviewTestSuiteWithSeniorSkill(
 
   if (rtmReport) {
     for (const row of rtmReport.rows) {
+      if (scopeSet && row.operationIds.length > 0 && !row.operationIds.some((id) => scopeSet.has(id))) {
+        continue;
+      }
+      if (scopeSet && row.status === 'MISSING_API') {
+        continue;
+      }
       if (row.status === 'RULE_GAP' && row.linkedTestStableIds.length === 0) {
         findings.push({
           severity: 'HIGH',
           ruleCode: 'SRS-RULE-GAP',
           operationId: row.operationIds[0],
-          message: `SRS requirement ${row.requirementCode} (${row.requirementTitle}) has uncovered business rules: ${row.missingRules.join('; ')}.`,
-          suggestion: row.suggestedAction || 'Generate SRS Rule Gap tests from the SRS Traceability panel.',
+          message: isVi
+            ? `Yêu cầu SRS ${row.requirementCode} (${row.requirementTitle}) còn thiếu bài test cho quy tắc: ${row.missingRules.join('; ')}.`
+            : `SRS requirement ${row.requirementCode} (${row.requirementTitle}) has uncovered business rules: ${row.missingRules.join('; ')}.`,
+          suggestion: isVi
+            ? 'Mở mục Đối chiếu SRS ở Tab 1 và bấm "Sinh Bù Test Cho Rule Gap".'
+            : row.suggestedAction || 'Generate SRS Rule Gap tests from the SRS Traceability panel.',
         });
       } else if (row.status === 'MISSING_API') {
         findings.push({
           severity: 'HIGH',
           ruleCode: 'SRS-MISSING-API',
-          message: `SRS requirement ${row.requirementCode} (${row.requirementTitle}) has no matching endpoint in Swagger.`,
-          suggestion: 'Escalate missing endpoint implementation to backend developers before production sign-off.',
+          message: isVi
+            ? `Yêu cầu SRS ${row.requirementCode} (${row.requirementTitle}) chưa có API tương ứng trong Swagger.`
+            : `SRS requirement ${row.requirementCode} (${row.requirementTitle}) has no matching endpoint in Swagger.`,
+          suggestion: isVi
+            ? 'Phản hồi cho Developer bổ sung endpoint còn thiếu trước khi nghiệm thu phát hành.'
+            : 'Escalate missing endpoint implementation to backend developers before production sign-off.',
         });
       }
     }
@@ -2567,14 +2633,20 @@ export async function reviewTestSuiteWithSeniorSkill(
 
   const providers = resolveProviders(options);
   const hasAnyProvider = providers.keys.length > 0 || Boolean(providers.openAiBaseUrl);
-  let summary = `Deterministic QA Senior Audit: ${istqbCov.overallCoveragePct}% ISTQB obligation coverage across ${spec.operations.length} operations (${findings.length} finding(s)).`;
+  const scopeLabel = scopeSet ? `[${Array.from(scopeSet).join(', ')}]` : `${istqbCov.operations.length} API`;
+  let summary = isVi
+    ? `Đánh giá QA Senior (${scopeLabel}): Đạt ${istqbCov.overallCoveragePct}% nghĩa vụ ISTQB với ${enabledTests.length} kịch bản kiểm thử (${findings.length} khuyến nghị).`
+    : `Deterministic QA Senior Audit (${scopeLabel}): ${istqbCov.overallCoveragePct}% ISTQB obligation coverage across ${istqbCov.operations.length} operation(s) (${findings.length} finding(s)).`;
   let usedAi = false;
 
   if (hasAnyProvider) {
     try {
-      const validOpIds = new Set(spec.operations.map((o) => o.operationId));
+      const validOpIds = new Set(istqbCov.operations.map((o) => o.operationId));
       const validStableIds = new Set(enabledTests.map((t) => t.stableId));
+      const langCode = isVi ? 'vi' : 'en';
       const digestPayload = {
+        outputLanguage: isVi ? 'Vietnamese (Tiếng Việt)' : 'English',
+        evaluatedScope: scopeIds ?? 'ALL_OPERATIONS',
         istqbCoverage: istqbCov.operations.map((o) => ({
           operationId: o.operationId,
           coveragePct: o.coveragePct,
@@ -2588,13 +2660,26 @@ export async function reviewTestSuiteWithSeniorSkill(
           assertionTypes: t.assertions.map((a) => a.type),
           requirementIds: t.requirementIds ?? [],
         })),
-        srsGaps: rtmReport?.rows.filter((r) => r.status === 'RULE_GAP' || r.status === 'MISSING_API') ?? [],
+        srsGaps:
+          rtmReport?.rows.filter(
+            (r) =>
+              (r.status === 'RULE_GAP' || (!scopeSet && r.status === 'MISSING_API')) &&
+              (!scopeSet || r.operationIds.some((id) => scopeSet.has(id))),
+          ) ?? [],
         baselineFindingsCount: findings.length,
       };
-      const skillPrompt = buildSkillBoundedPrompt('qa-senior-reviewer', digestPayload);
+      const langGuardrails = isVi
+        ? [
+            'MANDATORY LANGUAGE RULE: Write "summary" and EVERY finding "message" and "suggestion" strictly in natural, concise Vietnamese (Tiếng Việt). Keep technical identifiers (operationId, stableId, ISTQB tags) intact.',
+            ...(scopeIds ? [`SCOPE RULE: Evaluate ONLY the selected operation(s): ${scopeIds.join(', ')}. Do NOT report missing tests for other unselected operations.`] : []),
+          ]
+        : scopeIds
+          ? [`SCOPE RULE: Evaluate ONLY the selected operation(s): ${scopeIds.join(', ')}. Do NOT report missing tests for other unselected operations.`]
+          : [];
+      const skillPrompt = buildSkillBoundedPrompt('qa-senior-reviewer', digestPayload, langGuardrails);
       const digestHash = crypto
         .createHash('sha256')
-        .update(JSON.stringify([skillPrompt.skillHash, digestPayload]))
+        .update(JSON.stringify([skillPrompt.skillHash, langCode, digestPayload]))
         .digest('hex')
         .slice(0, 16);
 
@@ -2624,7 +2709,7 @@ export async function reviewTestSuiteWithSeniorSkill(
         },
         {
           ...options,
-          cacheKey: `senior_review:${skillPrompt.skillHash}:${digestHash}`,
+          cacheKey: `senior_review:${langCode}:${skillPrompt.skillHash}:${digestHash}`,
           operationHash: digestHash,
           validateResponse: (raw) => {
             const obj = raw as unknown as { summary?: unknown; findings?: unknown[] };

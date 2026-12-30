@@ -135,13 +135,20 @@ export function TestCaseStudio({
     for (const op of activeSpec.operations) initExpanded[op.operationId] = true;
     setExpandedOps(initExpanded);
     setSeniorReview(null);
+    setOpScope((prev) =>
+      prev === 'ALL' || activeSpec.operations.some((o) => o.operationId === prev) ? prev : 'ALL',
+    );
   }, [activeSpec?.id]);
+
+  useEffect(() => {
+    setSeniorReview(null);
+  }, [opScope, lang]);
 
   useEffect(() => {
     if (!activeSpec) return;
     let cancelled = false;
     api
-      .getIstqbCoverage(activeSpec.id, includeExtendedIstqb)
+      .getIstqbCoverage(activeSpec.id, includeExtendedIstqb, opScope === 'ALL' ? undefined : opScope)
       .then((res) => {
         if (!cancelled) setIstqbReport(res.report);
       })
@@ -151,7 +158,7 @@ export function TestCaseStudio({
     return () => {
       cancelled = true;
     };
-  }, [activeSpec?.id, testCases.length, includeExtendedIstqb]);
+  }, [activeSpec?.id, testCases.length, includeExtendedIstqb, opScope]);
 
   useEffect(() => {
     if (testCases.length > 0 && (!selectedId || !testCases.some((t) => t.id === selectedId))) {
@@ -265,7 +272,10 @@ export function TestCaseStudio({
     setReviewing(true);
     setError(null);
     try {
-      const res = await api.runSeniorReview(activeSpec.id);
+      const res = await api.runSeniorReview(activeSpec.id, {
+        operationId: opScope === 'ALL' ? undefined : opScope,
+        lang,
+      });
       setSeniorReview(res.review);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -549,7 +559,7 @@ export function TestCaseStudio({
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded px-3 py-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-slate-800">
-                ISTQB Obligation Coverage: {istqbReport.totalCovered}/{istqbReport.totalApplicable} ({istqbReport.overallCoveragePct}%)
+                ISTQB Obligation Coverage{opScope !== 'ALL' ? ` (${opScope})` : ''}: {istqbReport.totalCovered}/{istqbReport.totalApplicable} ({istqbReport.overallCoveragePct}%)
               </span>
               <span className="text-slate-500">•</span>
               {(['EP', 'BVA', 'DECISION_TABLE', 'STATE_TRANSITION', 'ERROR_GUESSING'] as const).map((tk) => (
@@ -566,7 +576,10 @@ export function TestCaseStudio({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-amber-950 flex items-center gap-2">
                 <ClipboardCheck className="w-4 h-4 text-amber-700" />
-                <span>SKILL: {seniorReview.skillRoleUsed} • Quality Score: {seniorReview.scorePct}/100</span>
+                <span>
+                  SKILL: {seniorReview.skillRoleUsed}
+                  {opScope !== 'ALL' ? ` (${opScope})` : ''} • Quality Score: {seniorReview.scorePct}/100
+                </span>
                 <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-100 border border-amber-300">
                   {seniorReview.usedAi ? 'AI + Rule Rubric' : 'Deterministic Rubric'}
                 </span>

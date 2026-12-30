@@ -281,6 +281,44 @@ describe('ST-02: Role-Bounded QA SKILL.md Loader & ISTQB Rule Engine', () => {
     });
     assert.equal(aiReview.usedAi, true);
     assert.ok(aiReview.findings.some((f) => f.ruleCode === 'ISTQB-ASSERT-DEPTH'));
+
+    // Single-operation scope + Vietnamese language localization (Mentor single-API check & VI mode)
+    const placeOrderTests = generateSchemaTestCases(spec, recipes, ['placeOrder'], {
+      includeExtendedIstqb: true,
+    });
+    const scopedCov = computeIstqbObligationCoverage(spec, placeOrderTests, {
+      includeExtendedIstqb: true,
+      operationIds: ['placeOrder'],
+    });
+    assert.equal(scopedCov.operations.length, 1);
+    assert.equal(scopedCov.overallCoveragePct, 100, 'Single-API scoped ISTQB coverage must reach 100% without penalizing unselected APIs');
+
+    const scopedViReview = await reviewTestSuiteWithSeniorSkill(spec, placeOrderTests, undefined, {
+      operationIds: ['placeOrder'],
+      lang: 'vi',
+    });
+    assert.equal(scopedViReview.scorePct, 100, 'Single-API scoped QA Senior Review must score 100/100 when that API is fully covered');
+    assert.equal(scopedViReview.findings.length, 0);
+    assert.match(scopedViReview.summary, /Đánh giá QA Senior|nghĩa vụ ISTQB/i);
+
+    let viCacheKey = '';
+    const aiViReview = await reviewTestSuiteWithSeniorSkill(spec, placeOrderTests, undefined, {
+      operationIds: ['placeOrder'],
+      lang: 'vi',
+      apiKeys: ['offline-key'],
+      cacheLookup: (k) => {
+        viCacheKey = k;
+        return {
+          responseJson: JSON.stringify({
+            summary: 'Bộ kiểm thử của placeOrder đã bao phủ đầy đủ phân vùng biên BVA và xác thực 401.',
+            findings: [],
+          }),
+          modelUsed: 'gemini-3.5-flash-lite',
+        };
+      },
+    });
+    assert.ok(viCacheKey.includes(':vi:'), `Expected Vietnamese language namespace in AI cache key, got ${viCacheKey}`);
+    assert.match(aiViReview.summary, /bao phủ đầy đủ/);
   });
 });
 

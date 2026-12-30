@@ -779,6 +779,50 @@ function buildScannedDrafts(
   return { drafts, srsRequirements: reqs };
 }
 
+function ensureAuthLoginDraftIfProtected(drafts: ScannedEndpointDraft[]): ScannedEndpointDraft[] {
+  const anyAuth = drafts.some((d) => d.requiresAuth);
+  const hasLogin = drafts.some((d) => /\b(login|signin|token|authenticate)\b/i.test(`${d.operationId} ${d.path}`));
+  if (!anyAuth || hasLogin) return drafts;
+
+  const loginDraft: ScannedEndpointDraft = {
+    operationId: 'loginUser',
+    method: 'POST',
+    path: '/auth/login',
+    summary: 'AUTH: Authenticate user session & issue Bearer token',
+    description: 'Authenticate user credentials and return JWT Bearer token for protected endpoints.',
+    tag: 'Authentication',
+    reqCode: 'AUTH-01',
+    domain: 'auth',
+    requiresAuth: false,
+    has403: false,
+    has404: false,
+    has409: false,
+    fields: [
+      {
+        name: 'email',
+        label: 'Email',
+        type: 'string',
+        format: 'email',
+        required: true,
+        minLength: 5,
+        maxLength: 120,
+        domains: ['auth'],
+      },
+      {
+        name: 'password',
+        label: 'Password',
+        type: 'string',
+        required: true,
+        minLength: 6,
+        maxLength: 64,
+        domains: ['auth'],
+      },
+    ],
+    responseIdField: 'token',
+  };
+  return [loginDraft, ...drafts];
+}
+
 function compileDraftsToOpenApi31(
   meta: { title: string; version: string; baseUrl: string },
   drafts: ScannedEndpointDraft[],
@@ -918,6 +962,7 @@ export async function scanSrsToOpenApiSpec(params: {
   rawContent: string;
   title?: string;
   baseUrlOverride?: string;
+  sandboxOrigin?: string;
   versionLabel?: string;
   aiOptions?: ZeroCostAiCallOptions;
 }): Promise<{
@@ -936,7 +981,9 @@ export async function scanSrsToOpenApiSpec(params: {
   const cleanText = stripOutOfScopeSections(raw);
   const matrixFields = parseFieldValidationMatrices(cleanText);
   const roleHints = parseRolePermissionHints(cleanText);
-  const { drafts, srsRequirements } = buildScannedDrafts(cleanText, matrixFields, roleHints);
+  const rawScanned = buildScannedDrafts(cleanText, matrixFields, roleHints);
+  const drafts = ensureAuthLoginDraftIfProtected(rawScanned.drafts);
+  const srsRequirements = rawScanned.srsRequirements;
 
   if (drafts.length === 0) {
     throw new Error(
@@ -944,13 +991,18 @@ export async function scanSrsToOpenApiSpec(params: {
     );
   }
 
-  const baseUrl = (params.baseUrlOverride?.trim() || 'http://localhost:3000').replace(/\/+$/, '');
+  const preGeneratedSpecId = `spec_${crypto.randomUUID().slice(0, 8)}`;
+  const defaultSandboxUrl = params.sandboxOrigin
+    ? `${params.sandboxOrigin.replace(/\/+$/, '')}/api/sandbox/${preGeneratedSpecId}`
+    : 'http://localhost:3000';
+  const baseUrl = (params.baseUrlOverride?.trim() || defaultSandboxUrl).replace(/\/+$/, '');
   const openApiObj = compileDraftsToOpenApi31(
     { title: meta.title, version: meta.version, baseUrl },
     drafts,
   );
 
   const spec = parseOpenApiSpec(openApiObj, {
+    id: preGeneratedSpecId,
     baseUrlOverride: baseUrl,
     versionLabel: params.versionLabel?.trim() || meta.version,
   });

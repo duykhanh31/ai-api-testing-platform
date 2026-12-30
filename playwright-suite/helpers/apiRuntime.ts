@@ -395,7 +395,7 @@ export async function executeApiStep(
         extractedVariables: {},
         latencyMs,
         success: false,
-        error: `Playwright APIRequestContext transport failure: ${message}`,
+        error: `Playwright APIRequestContext transport failure: ${message.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '')}`,
       },
     };
   }

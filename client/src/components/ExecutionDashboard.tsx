@@ -129,6 +129,13 @@ export function ExecutionDashboard({
               onChange={(e) => setTargetUrl(e.target.value)}
               className="px-3 py-1.5 text-xs font-mono border border-slate-300 rounded-md min-w-[250px]"
             />
+            {targetUrl.includes('/api/sandbox/') && (
+              <span className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full">
+                {lang === 'vi'
+                  ? 'Sandbox tự động từ SRS (Chạy ngay — đổi URL Backend thật bất cứ lúc nào)'
+                  : 'Built-in SRS Sandbox (Ready to run — swap to real backend URL anytime)'}
+              </span>
+            )}
 
             <select
               aria-label="Filter operation to execute"

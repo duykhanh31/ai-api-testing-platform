@@ -602,8 +602,20 @@ export function ApiExplorer({
             <div className="lg:col-span-8 space-y-4">
               {/* Target Base URL Bar */}
               <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 flex-1 min-w-[260px]">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
                   <span className="text-xs font-semibold text-slate-600 whitespace-nowrap">{t.targetBaseUrl}</span>
+                  {editingBaseUrl.includes('/api/sandbox/') && (
+                    <span
+                      title={
+                        lang === 'vi'
+                          ? 'Server giả lập hợp đồng OpenAPI chạy sẵn trên API TestBench — đổi sang URL Backend thật bất cứ lúc nào'
+                          : 'Built-in OpenAPI contract sandbox running on API TestBench — swap to a real backend URL anytime'
+                      }
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full whitespace-nowrap"
+                    >
+                      {lang === 'vi' ? 'Sandbox tự động từ SRS' : 'Built-in SRS Sandbox'}
+                    </span>
+                  )}
                   <input
                     type="text"
                     aria-label="Target Base URL"
@@ -622,7 +634,7 @@ export function ApiExplorer({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onNavigateToStudio(selectedOp?.operationId)}
+                  onClick={() => onNavigateToStudio('ALL')}
                   className="px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white rounded flex items-center gap-1.5 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
