@@ -242,4 +242,214 @@ describe('SRS-to-API Scanner: Standalone SRS Project Import & Per-API Test Gener
       store.close();
     }
   });
+
+  it('scans the IEEE 830 Hotel Booking System API SRS into exact 7 APIs with inline body/query constraints and runs 100% PASS on Sandbox via Playwright', async () => {
+    const HOTEL_BOOKING_SRS = `# Software Requirements Specification (SRS)
+## Hotel Booking System API
+**Standard:** IEEE Std 830-1998 | **Version:** 1.0
+
+## 1. Scope
+- **In Scope:** User authentication, hotel & room search, booking reservation lifecycle, payment processing.
+- **Out of Scope (Excluded Features):** Physical key-card hardware integration and third-party accounting software.
+
+## 2. User Roles & Permissions
+| Role | Permissions |
+| :--- | :--- |
+| Guest | Register, Login, Search hotels, Create booking, View own bookings, Process payment |
+| Admin | All Guest permissions + Manage hotel inventory (\`/api/v1/admin/*\`) |
+
+## 3. Functional Requirements (REST API)
+
+### 3.1 Authentication API
+- **REQ-AUTH-01:** \`POST /api/v1/auth/register\` — Register a new user account with \`email\` (valid email format, required), \`password\` (string, min 8 chars, max 64 chars, required), and \`fullName\` (string, 2..100 chars, required). Return \`201 Created\`, \`409 Conflict\` if email already exists, \`422\` if validation fails.
+- **REQ-AUTH-02:** \`POST /api/v1/auth/login\` — Authenticate credentials (\`email\`, \`password\`) and return \`200 OK\` with JWT Bearer \`token\`, or \`401 Unauthorized\` if invalid.
+
+### 3.2 Hotel & Room Search API
+- **REQ-SRCH-01:** \`GET /api/v1/hotels/search\` — Public endpoint accepting query params: \`city\` (string, max 80 chars), \`check_in_date\` (date string), \`check_out_date\` (date string), and \`capacity\` (integer, min 1, max 10). Return \`200 OK\` with list of available rooms.
+
+### 3.3 Booking & Reservation API
+- **REQ-BOOK-01:** \`POST /api/v1/bookings\` — Requires Bearer JWT (\`Guest\`). Create a tentative booking with \`roomId\` (string, required), \`guests\` (integer, min 1, max 10, required), \`nights\` (integer, min 1, max 30, required). Return \`201 Created\` (\`status: Pending_Payment\`), \`401\` if unauthenticated, \`422\` if out of bounds.
+- **REQ-BOOK-02:** \`GET /api/v1/bookings/me\` — Requires Bearer JWT (\`Guest\`). Return \`200 OK\` with the current user's booking history, or \`401\` if unauthenticated.
+- **REQ-BOOK-03:** \`POST /api/v1/bookings/{bookingId}/cancel\` — Requires Bearer JWT (\`Guest\`). Cancel an existing booking. Return \`200 OK\`, \`404 Not Found\` if booking does not exist, or \`409 Conflict\` if the booking is already cancelled.
+
+### 3.4 Payment Processing API
+- **REQ-PAY-01:** \`POST /api/v1/payments/process\` — Requires Bearer JWT (\`Guest\`). Process payment with \`bookingId\` (string, required), \`amount\` (integer, min 10000, max 500000000, required), \`method\` (enum: \`CARD\`, \`BANK_TRANSFER\`, \`EWALLET\`). Return \`200 OK\`, \`401\` if unauthenticated, \`422\` if invalid.
+`;
+
+    const store = new PlatformStore(':memory:');
+    const server = http.createServer(createApp(store));
+    let apiUrl = '';
+    await new Promise<void>((r) =>
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') apiUrl = `http://127.0.0.1:${addr.port}`;
+        r();
+      }),
+    );
+
+    try {
+      const impRes = await fetch(`${apiUrl}/api/specs/import-srs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rawContent: HOTEL_BOOKING_SRS }),
+      });
+      assert.equal(impRes.status, 200);
+      const { spec, scannedCount } = (await impRes.json()) as { spec: SpecRecord; scannedCount: number };
+
+      assert.equal(spec.title, 'Hotel Booking System API');
+      assert.equal(spec.versionLabel, '1.0');
+      assert.equal(
+        scannedCount,
+        7,
+        `Expected exact 7 scanned APIs, got ${scannedCount}: ${spec.operations.map((o) => `${o.method} ${o.path}`).join(', ')}`,
+      );
+
+      const sigs = spec.operations.map((o) => `${o.method} ${o.path}`);
+      for (const expectedSig of [
+        'POST /api/v1/auth/register',
+        'POST /api/v1/auth/login',
+        'GET /api/v1/hotels/search',
+        'POST /api/v1/bookings',
+        'GET /api/v1/bookings/me',
+        'POST /api/v1/bookings/{bookingId}/cancel',
+        'POST /api/v1/payments/process',
+      ]) {
+        assert.ok(sigs.includes(expectedSig), `Missing scanned API ${expectedSig}; got: ${sigs.join(', ')}`);
+      }
+      assert.ok(!sigs.some((s) => /authentications|admin|key-card|accounting/i.test(s)));
+
+      // Check inline body & query constraints + auth flags
+      const regOp = spec.operations.find((o) => o.path === '/api/v1/auth/register')!;
+      assert.equal(regOp.authHeader, undefined, 'Register must be public');
+      assert.ok(regOp.responseStatuses.includes('201') && regOp.responseStatuses.includes('409'));
+      const pwField = regOp.bodyFields.find((f) => f.name === 'password');
+      const fullNameField = regOp.bodyFields.find((f) => f.name === 'fullName');
+      assert.ok(pwField && pwField.required && pwField.minLength === 8 && pwField.maxLength === 64);
+      assert.ok(fullNameField && fullNameField.required && fullNameField.minLength === 2 && fullNameField.maxLength === 100);
+
+      const loginOp = spec.operations.find((o) => o.path === '/api/v1/auth/login')!;
+      assert.equal(loginOp.authHeader, undefined, 'Login must be public');
+      assert.ok(loginOp.bodyFields.some((f) => f.name === 'email') && loginOp.bodyFields.some((f) => f.name === 'password'));
+
+      const searchOp = spec.operations.find((o) => o.path === '/api/v1/hotels/search')!;
+      assert.equal(searchOp.authHeader, undefined, 'Hotel search must be public');
+      const cityQ = searchOp.queryParams.find((q) => q.name === 'city');
+      const capQ = searchOp.queryParams.find((q) => q.name === 'capacity');
+      assert.ok(cityQ && cityQ.maxLength === 80);
+      assert.ok(capQ && capQ.type === 'integer' && capQ.minimum === 1 && capQ.maximum === 10);
+
+      const bookingOp = spec.operations.find((o) => o.method === 'POST' && o.path === '/api/v1/bookings')!;
+      assert.ok(bookingOp.authHeader, 'POST /api/v1/bookings must require Bearer auth');
+      const guestsF = bookingOp.bodyFields.find((f) => f.name === 'guests');
+      const nightsF = bookingOp.bodyFields.find((f) => f.name === 'nights');
+      assert.ok(guestsF && guestsF.minimum === 1 && guestsF.maximum === 10);
+      assert.ok(nightsF && nightsF.minimum === 1 && nightsF.maximum === 30);
+
+      const payOp = spec.operations.find((o) => o.path === '/api/v1/payments/process')!;
+      assert.ok(payOp.authHeader, 'POST /api/v1/payments/process must require Bearer auth');
+      const amountF = payOp.bodyFields.find((f) => f.name === 'amount');
+      const methodF = payOp.bodyFields.find((f) => f.name === 'method');
+      assert.ok(amountF && amountF.minimum === 10000 && amountF.maximum === 500000000);
+      assert.deepEqual(methodF?.enum, ['CARD', 'BANK_TRANSFER', 'EWALLET']);
+
+      // Generate Extended ISTQB suite, verify 100% ISTQB coverage, and run live via @playwright/test on Contract Sandbox
+      const genRes = await fetch(`${apiUrl}/api/specs/${spec.id}/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'SCHEMA_ONLY', includeExtendedIstqb: true }),
+      });
+      assert.equal(genRes.status, 200);
+      const { testCases } = (await genRes.json()) as { testCases: TestCase[] };
+      assert.ok(testCases.length >= 30, `Expected rich ISTQB suite (>=30 cases) across 7 APIs, got ${testCases.length}`);
+
+      const covRes = await fetch(`${apiUrl}/api/specs/${spec.id}/istqb-coverage?extended=true`);
+      const covBody = (await covRes.json()) as { report: { overallCoveragePct: number } };
+      assert.equal(covBody.report.overallCoveragePct, 100);
+
+      const runRes = await fetch(`${apiUrl}/api/specs/${spec.id}/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine: 'PLAYWRIGHT' }),
+      });
+      assert.equal(runRes.status, 200);
+      const runBody = (await runRes.json()) as {
+        run: { total: number; passed: number; failed: number; setupErrors: number };
+        results: Array<{ stableId: string; verdict: string; failureReason?: string }>;
+      };
+      const nonPass = runBody.results.filter((r) => r.verdict !== 'PASS');
+      assert.equal(
+        runBody.run.setupErrors,
+        0,
+        `Expected 0 SETUP_ERROR on Hotel Booking Sandbox, got: ${JSON.stringify(nonPass.slice(0, 5))}`,
+      );
+      assert.equal(
+        runBody.run.failed,
+        0,
+        `Expected 0 FAIL on Hotel Booking Sandbox, got: ${JSON.stringify(nonPass.slice(0, 5))}`,
+      );
+      assert.equal(runBody.run.passed, runBody.run.total);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      store.close();
+    }
+  });
+
+  it('scans GitHub H4 REST API Markdown SRS (TaskFlow style) into exact endpoints without bogus cross-cutting APIs', async () => {
+    const TASKFLOW_H4_SRS = `# Software Requirements Specification (SRS)
+## TaskFlow REST API Service
+**Version:** 1.0.0
+
+## 3. Specific Requirements: REST API Functional Requirements
+
+### 3.1 Authentication & Security Endpoints
+
+#### \`POST /api/v1/auth/login\`
+* **ID:** \`FR-API-001\`
+* **Description:** Authenticate user credentials and return JWT.
+* **Request Body (JSON):**
+  \`\`\`json
+  { "email": "user@example.com", "password": "SecurePassword123!" }
+  \`\`\`
+* **Response Requirements:** Success (200 OK), Failure (401 Unauthorized).
+
+### 3.2 Task Management Endpoints
+
+#### \`GET /api/v1/tasks\`
+* **ID:** \`FR-API-002\`
+* **Description:** Allow authenticated users to retrieve paginated tasks.
+* **Query Parameters:**
+  * \`page\` (integer, optional): Page number.
+  * \`limit\` (integer, optional): Items per page (min 1, max 100).
+* **Response Requirements:** Success (200 OK), Failure (401 Unauthorized).
+
+#### \`POST /api/v1/tasks\`
+* **ID:** \`FR-API-003\`
+* **Description:** Create a new task for the authenticated user.
+* **Request Body (JSON):**
+  \`\`\`json
+  { "title": "Deploy microservice", "description": "Push container image" }
+  \`\`\`
+* **Response Requirements:** Success (201 Created), Failure (400 Bad Request).
+
+#### \`DELETE /api/v1/tasks/{id}\`
+* **ID:** \`FR-API-004\`
+* **Description:** Delete an existing task owned by the authenticated user.
+* **Response Requirements:** Success (204 No Content), Failure (403 Forbidden), Failure (404 Not Found).
+
+### 3.3 Standardized Error Handling Requirements
+* **ID:** \`FR-API-005\`
+* **Description:** All API error responses must follow RFC 7807.
+`;
+
+    const scanned = await scanSrsToOpenApiSpec({ rawContent: TASKFLOW_H4_SRS });
+    assert.equal(scanned.spec.title, 'TaskFlow REST API Service');
+    assert.equal(scanned.spec.versionLabel, '1.0.0');
+    const sigs = scanned.spec.operations.map((o) => `${o.method} ${o.path}`);
+    assert.deepEqual(sigs, [
+      'POST /api/v1/auth/login',
+      'GET /api/v1/tasks',
+      'POST /api/v1/tasks',
+      'DELETE /api/v1/tasks/{id}',
+    ]);
+  });
 });

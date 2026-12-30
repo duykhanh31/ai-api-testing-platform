@@ -586,7 +586,7 @@ export function synthesizePrerequisiteRecipes(spec: SpecRecord): PrerequisiteRec
   }
 
   return spec.operations.map((op) => {
-    const steps = resolveStepsForOp(op);
+    const steps = sanitizeSetupSteps(resolveStepsForOp(op), opMap, op);
     const teardownSteps: ExecutionStep[] = [];
 
     // Discover cleanup operations for entities created either in setup or by target op itself
@@ -1166,6 +1166,27 @@ function fillOrphanPlaceholders(
   return node;
 }
 
+function sanitizeSetupSteps(
+  steps: ExecutionStep[],
+  opMap: Map<string, ParsedOperation>,
+  fallbackOp: ParsedOperation,
+): ExecutionStep[] {
+  const stepProvided = new Set<string>();
+  return steps.map((s) => {
+    const stepOp = (s.operationId ? opMap.get(s.operationId) : undefined) ?? fallbackOp;
+    const nextStep: ExecutionStep = {
+      ...s,
+      path: String(fillOrphanPlaceholders(s.path, stepProvided, stepOp)),
+      query: s.query
+        ? (fillOrphanPlaceholders(s.query, stepProvided, stepOp) as Record<string, string>)
+        : undefined,
+      body: s.body !== undefined ? fillOrphanPlaceholders(s.body, stepProvided, stepOp) : undefined,
+    };
+    for (const ext of s.extractions) stepProvided.add(ext.variableName);
+    return nextStep;
+  });
+}
+
 export interface SchemaGenerationOptions {
   includeExtendedIstqb?: boolean;
   operationIds?: string[];
@@ -1185,6 +1206,7 @@ export function generateSchemaTestCases(
   options: SchemaGenerationOptions = {},
 ): TestCase[] {
   const includeExtendedIstqb = Boolean(options.includeExtendedIstqb);
+  const opMap = new Map<string, ParsedOperation>(spec.operations.map((o) => [o.operationId, o]));
   const recipeMap = new Map<string, PrerequisiteRecipe>(recipes.map((r) => [r.operationId, r]));
   const now = new Date().toISOString();
   const generated: TestCase[] = [];
@@ -1255,19 +1277,7 @@ export function generateSchemaTestCases(
             ? fillOrphanPlaceholders(restPartial.request.body, providedVars, op)
             : undefined,
       };
-      const stepProvided = new Set<string>();
-      const sanitizedSetupSteps = restPartial.setupSteps.map((s) => {
-        const nextStep: ExecutionStep = {
-          ...s,
-          path: String(fillOrphanPlaceholders(s.path, stepProvided, op)),
-          query: s.query
-            ? (fillOrphanPlaceholders(s.query, stepProvided, op) as Record<string, string>)
-            : undefined,
-          body: s.body !== undefined ? fillOrphanPlaceholders(s.body, stepProvided, op) : undefined,
-        };
-        for (const ext of s.extractions) stepProvided.add(ext.variableName);
-        return nextStep;
-      });
+      const sanitizedSetupSteps = sanitizeSetupSteps(restPartial.setupSteps, opMap, op);
       const cleanPartial = {
         ...restPartial,
         setupSteps: sanitizedSetupSteps,

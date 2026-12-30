@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import { parseOpenApiSpec } from './openapiParser.ts';
+import { buildSkillBoundedPrompt } from './skillLoader.ts';
 import {
   buildSrsToSwaggerRtm,
   parseSrsDocumentDeterministic,
   stripVietnameseDiacritics,
 } from './srsMapper.ts';
 import {
+  runZeroCostAiStructuredJson,
   synthesizePrerequisiteRecipes,
   type ZeroCostAiCallOptions,
 } from './testGenerator.ts';
@@ -47,6 +49,9 @@ interface ScannedEndpointDraft {
   has404: boolean;
   has409: boolean;
   fields: ScannedFieldSpec[];
+  queryParams?: ScannedFieldSpec[];
+  successStatus?: '200' | '201' | '204';
+  explicitEndpoint?: boolean;
   responseIdField?: string;
 }
 
@@ -111,7 +116,8 @@ export function stripOutOfScopeSections(rawText: string): string {
   let skipUntilHeadingLevel: number | null = null;
 
   for (const line of lines) {
-    const hMatch = line.trim().match(/^(#{1,4})\s+(.+)$/);
+    const trimmed = line.trim();
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       const level = hMatch[1].length;
       const hNorm = normAscii(hMatch[2]);
@@ -119,7 +125,7 @@ export function stripOutOfScopeSections(rawText: string): string {
         skipUntilHeadingLevel = null;
       }
       if (
-        /\b(out of scope|out-of-scope|non-goals?|non goals?|ngoai pham vi|khong thuoc pham vi|checklist edge cases|tuong thich trinh duyet)\b/.test(
+        /\b(out of scope|out-of-scope|excluded features?|non-goals?|non goals?|ngoai pham vi|khong thuoc pham vi|checklist edge cases|tuong thich trinh duyet)\b/.test(
           hNorm,
         )
       ) {
@@ -128,9 +134,24 @@ export function stripOutOfScopeSections(rawText: string): string {
       }
     }
     if (skipUntilHeadingLevel !== null) continue;
+    // Skip standalone out-of-scope / excluded feature bullets inside a Scope section
+    if (
+      /^[-*]\s*\*{0,2}(?:out[\s-]*of[\s-]*scope|excluded\s+features?|non[\s-]*goals?|ngoai\s+pham\s+vi|khong\s+thuoc\s+pham\s+vi)\b/i.test(
+        stripVietnameseDiacritics(trimmed),
+      )
+    ) {
+      continue;
+    }
     kept.push(line);
   }
   return kept.join('\n');
+}
+
+function isGenericSrsHeading(rawHeading: string): boolean {
+  const n = normAscii(rawHeading);
+  return /^(software requirements specification|srs|dac ta yeu cau phan mem|tai lieu srs|requirements specification)(\s*\(srs\)|\s+srs|\s+danh cho tester.*)?$/.test(
+    n,
+  );
 }
 
 function extractProjectMetadata(rawText: string, fallbackTitle?: string, fallbackVersion?: string): {
@@ -150,7 +171,7 @@ function extractProjectMetadata(rawText: string, fallbackTitle?: string, fallbac
     if (projMatch && !title) {
       title = projMatch[1].replace(/\*+/g, '').trim();
     }
-    const verMatch = line.match(/^\*{0,2}(?:Phiên bản|Phien ban|Version)\s*:\*{0,2}\s*(.+)$/i);
+    const verMatch = line.match(/(?:^|\|\s*)\*{0,2}(?:Phiên bản|Phien ban|Version)\s*:\*{0,2}\s*([^|\n]+)/i);
     if (verMatch && !version) {
       version = verMatch[1].replace(/\*+/g, '').trim();
     }
@@ -158,8 +179,23 @@ function extractProjectMetadata(rawText: string, fallbackTitle?: string, fallbac
 
   if (!title) {
     const firstH1 = lines.find((l) => /^#\s+/.test(l.trim()));
-    if (firstH1) {
-      title = firstH1.replace(/^#+\s+/, '').replace(/\s*[—–-]\s*Software Requirements.*$/i, '').trim();
+    const h1Text = firstH1
+      ? firstH1.replace(/^#+\s+/, '').replace(/\s*[—–-]\s*Software Requirements.*$/i, '').trim()
+      : '';
+    if (h1Text && !isGenericSrsHeading(h1Text)) {
+      title = h1Text;
+    } else {
+      const subtitleH2 = lines.find((l) => {
+        const m = l.trim().match(/^##\s+(.+)$/);
+        if (!m) return false;
+        const text = m[1].trim();
+        return !/^\d+\./.test(text) && !isGenericSrsHeading(text);
+      });
+      if (subtitleH2) {
+        title = subtitleH2.trim().replace(/^##\s+/, '').trim();
+      } else if (h1Text) {
+        title = h1Text;
+      }
     }
   }
   return {
@@ -278,6 +314,8 @@ interface FunctionalSection {
   code: string;
   title: string;
   body: string;
+  moduleTag?: string;
+  isWrapper?: boolean;
 }
 
 function extractFunctionalSections(cleanText: string): FunctionalSection[] {
@@ -285,47 +323,425 @@ function extractFunctionalSections(cleanText: string): FunctionalSection[] {
   const sections: FunctionalSection[] = [];
   let cur: FunctionalSection | null = null;
   let inMajorFunctionalChapter = false;
+  let currentModuleHeading: string | undefined;
+
+  const flushCur = () => {
+    if (!cur) return;
+    if (!cur.isWrapper || cur.body.trim().length > 0) {
+      sections.push({
+        code: cur.code,
+        title: cur.title,
+        body: cur.body,
+        moduleTag: cur.moduleTag,
+      });
+    }
+    cur = null;
+  };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    const h2 = line.match(/^##\s+(.+)$/);
-    if (h2) {
-      if (cur) {
-        sections.push(cur);
-        cur = null;
-      }
-      const hNorm = normAscii(h2[1]);
-      inMajorFunctionalChapter = /\b(yeu cau chuc nang|functional requirements|business requirements|api requirements)\b/.test(
-        hNorm,
-      );
-      continue;
-    }
 
-    const frHeading = line.match(/^#{2,4}\s+((?:FR|REQ|UC|US)-[A-Z0-9_-]+)\s*[:\-–—]\s*(.+)$/i);
+    const frHeading = line.match(/^#{2,4}\s+((?:FR|REQ|UC|US|API)-[A-Z0-9_-]+)\s*[:\-–—]\s*(.+)$/i);
     if (frHeading) {
-      // Skip bullet index lines (those start with * or -, whereas this starts with ###)
-      if (cur) sections.push(cur);
+      flushCur();
       cur = {
         code: frHeading[1].toUpperCase(),
         title: frHeading[2].trim(),
         body: '',
+        moduleTag: currentModuleHeading,
       };
       continue;
     }
 
-    if (cur) {
-      cur.body += (cur.body ? '\n' : '') + line;
-    } else if (inMajorFunctionalChapter && /^###\s+(.+)$/.test(line)) {
-      const m = line.match(/^###\s+(.+)$/)!;
+    const h2 = line.match(/^##\s+(.+)$/);
+    if (h2) {
+      flushCur();
+      currentModuleHeading = undefined;
+      const hNorm = normAscii(h2[1]);
+      inMajorFunctionalChapter =
+        /\b(yeu cau chuc nang|functional requirements|business requirements|api requirements|specific requirements|system features|rest api|endpoints?)\b/.test(
+          hNorm,
+        );
+      continue;
+    }
+
+    // H4 explicit REST endpoint heading (e.g., #### `POST /api/v1/tasks`)
+    const h4Endpoint = line.match(
+      /^####\s+\*{0,2}`?(GET|POST|PUT|PATCH|DELETE)\s+(\/[a-zA-Z0-9._~/{}-]+)`?\*{0,2}(?:\s*[:\-–—]\s*(.*))?$/i,
+    );
+    if (h4Endpoint && !h4Endpoint[2].includes('*')) {
+      flushCur();
+      const epPath = h4Endpoint[2].replace(/[`)\],.;:*'"]+$/, '');
       cur = {
-        code: `FR-${String(sections.length + 1).padStart(2, '0')}`,
-        title: m[1].trim(),
+        code: `API-${String(sections.length + 1).padStart(2, '0')}`,
+        title: `${h4Endpoint[1].toUpperCase()} ${epPath}${h4Endpoint[3] ? ` — ${h4Endpoint[3].trim()}` : ''}`,
         body: '',
+        moduleTag: currentModuleHeading,
       };
+      continue;
+    }
+
+    // H3 subsection heading — MUST be checked BEFORE `if (cur)` so 3.2/3.3/3.4 never get swallowed into 3.1
+    const h3 = line.match(/^###\s+(.+)$/);
+    if (h3) {
+      flushCur();
+      if (inMajorFunctionalChapter) {
+        const h3Title = h3[1].trim();
+        currentModuleHeading = h3Title.replace(/^\d+(?:\.\d+)*\.?\s*/, '').trim() || h3Title;
+        cur = {
+          code: `FR-${String(sections.length + 1).padStart(2, '0')}`,
+          title: h3Title,
+          body: '',
+          moduleTag: currentModuleHeading,
+          isWrapper: true,
+        };
+      }
+      continue;
+    }
+
+    // Bulleted REQ-/FR-/UC-/US-/API- requirement item or direct HTTP endpoint bullet inside functional chapters
+    if (inMajorFunctionalChapter || cur) {
+      const bulletReq = line.match(
+        /^[-*]\s*\*{0,2}((?:FR|REQ|UC|US|API)-[A-Z0-9_-]+)\*{0,2}\s*[:\-–—]\*{0,2}\s*(.+)$/i,
+      );
+      if (bulletReq) {
+        flushCur();
+        const rest = bulletReq[2].trim();
+        cur = {
+          code: bulletReq[1].toUpperCase(),
+          title: rest,
+          body: rest,
+          moduleTag: currentModuleHeading,
+        };
+        continue;
+      }
+
+      const bulletEp = line.match(
+        /^[-*]\s*\*{0,2}`?(GET|POST|PUT|PATCH|DELETE)\s+(\/[a-zA-Z0-9._~/{}-]+)`?\*{0,2}(?:\s*[:\-–—]\s*(.*))?$/i,
+      );
+      if (bulletEp && !bulletEp[2].includes('*')) {
+        flushCur();
+        const epPath = bulletEp[2].replace(/[`)\],.;:*'"]+$/, '');
+        cur = {
+          code: `API-${String(sections.length + 1).padStart(2, '0')}`,
+          title: `${bulletEp[1].toUpperCase()} ${epPath}${bulletEp[3] ? ` — ${bulletEp[3].trim()}` : ''}`,
+          body: line,
+          moduleTag: currentModuleHeading,
+        };
+        continue;
+      }
+    }
+
+    if (cur) {
+      if (cur.isWrapper && !cur.body) {
+        // Ignore blank lines or IEEE 830 boilerplate subheadings like "#### 3.1.1 Description" on an empty wrapper
+        if (!line || /^####\s+(?:\d+(?:\.\d+)*\.?\s*)?(?:description|functional requirements|overview)\b/i.test(line)) {
+          continue;
+        }
+        // If we hit a non-boilerplate line under a wrapper, check if it's a descriptive sentence vs real requirement
+        if (/^\*This section details/i.test(line)) continue;
+      }
+      cur.body += (cur.body ? '\n' : '') + line;
     }
   }
-  if (cur) sections.push(cur);
+  flushCur();
   return sections;
+}
+
+function singularizeSegment(seg: string): string {
+  const s = seg.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!s) return 'item';
+  if (s.endsWith('ies') && s.length > 4) return s.slice(0, -3) + 'y';
+  if (s.endsWith('ses') || s.endsWith('ches') || s.endsWith('shes') || s.endsWith('xes')) return s.slice(0, -2);
+  if (s.endsWith('s') && !s.endsWith('ss') && !s.endsWith('us') && s.length > 2) return s.slice(0, -1);
+  return s;
+}
+
+function inferPathResourceMeta(
+  rawPath: string,
+  method: HttpMethod,
+  fallbackTag?: string,
+): {
+  operationId: string;
+  domain: string;
+  tag: string;
+  responseIdField?: string;
+} {
+  const segs = rawPath.split('/').filter((s) => s && !/^api$|^v\d+$/i.test(s));
+  const nonParamSegs = segs.filter((s) => !s.startsWith('{'));
+  const pathSlug = nonParamSegs.join('_').replace(/[^a-zA-Z0-9_]/g, '_') || 'endpoint';
+  const operationId = `${method.toLowerCase()}_${pathSlug}`.replace(/_+/g, '_').replace(/^_|_$/g, '');
+
+  const primarySeg = nonParamSegs[0] || 'items';
+  const lastSeg = nonParamSegs[nonParamSegs.length - 1] || primarySeg;
+  const domain = singularizeSegment(primarySeg);
+  const tag = fallbackTag?.trim() || primarySeg[0].toUpperCase() + primarySeg.slice(1);
+
+  if (/\/(login|signin|token|authenticate)$/i.test(rawPath)) {
+    return { operationId, domain: 'auth', tag: fallbackTag || 'Authentication', responseIdField: 'token' };
+  }
+  if (/\/(register|signup)$/i.test(rawPath)) {
+    return { operationId, domain: 'auth', tag: fallbackTag || 'Authentication', responseIdField: 'userId' };
+  }
+
+  const paramMatch = rawPath.match(/\{([^}]+)\}/);
+  const responseIdField = paramMatch ? paramMatch[1] : `${domain}Id`;
+  return { operationId, domain, tag, responseIdField };
+}
+
+function parseInlineFieldsFromText(
+  text: string,
+  method: HttpMethod,
+  rawPath: string,
+): ScannedFieldSpec[] {
+  const pathParams = new Set(Array.from(rawPath.matchAll(/\{([^}]+)\}/g)).map((m) => m[1].toLowerCase()));
+  const fields: ScannedFieldSpec[] = [];
+  const seen = new Set<string>();
+  const isQueryMode = method === 'GET' || method === 'DELETE';
+
+  const inlinePattern = /`([a-zA-Z_][a-zA-Z0-9_]*)`\s*\(([^)]+)\)/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = inlinePattern.exec(text)) !== null) {
+    const name = match[1].trim();
+    const rawSpec = match[2].trim();
+    if (!name || seen.has(name.toLowerCase()) || pathParams.has(name.toLowerCase())) continue;
+    if (/^(GET|POST|PUT|PATCH|DELETE)$/i.test(name)) continue;
+
+    const specNorm = normAscii(rawSpec);
+    const looksLikeFieldSchema =
+      /\b(string|integer|int|number|float|decimal|boolean|bool|email|date|uuid|enum|required|optional|min|max|chars?|characters?|digits?|bat buoc|so nguyen)\b|\d+\s*(?:\.\.|–|—|-)\s*\d+/.test(
+        specNorm,
+      );
+    if (!looksLikeFieldSchema) continue;
+
+    const type: ScannedFieldSpec['type'] = /\b(integer|int|so nguyen)\b/.test(specNorm)
+      ? 'integer'
+      : /\b(number|float|decimal|so thuc)\b/.test(specNorm)
+        ? 'number'
+        : /\b(boolean|bool)\b/.test(specNorm)
+          ? 'boolean'
+          : 'string';
+
+    let format: string | undefined;
+    if (type === 'string') {
+      if (/\bemail\b/.test(specNorm) || name.toLowerCase() === 'email') format = 'email';
+      else if (/\b(iso\s*8601|date-time|datetime)\b/.test(specNorm)) format = 'date-time';
+      else if (/\bdate\b/.test(specNorm)) format = 'date';
+      else if (/\buuid\b/.test(specNorm)) format = 'uuid';
+    }
+
+    let enumValues: string[] | undefined;
+    const enumMatch = rawSpec.match(/enum\s*:\s*([^;]+)/i);
+    if (enumMatch) {
+      const vals = enumMatch[1]
+        .split(',')
+        .map((v) => v.replace(/[`'"]/g, '').trim())
+        .filter((v) => v.length > 0 && !/^(required|optional)$/i.test(v));
+      if (vals.length > 0) enumValues = vals;
+    }
+
+    let minimum: number | undefined;
+    let maximum: number | undefined;
+    let minLength: number | undefined;
+    let maxLength: number | undefined;
+
+    const minMatch = rawSpec.match(/\bmin(?:imum|length)?\s*[:=]?\s*(\d+)/i);
+    const maxMatch = rawSpec.match(/\bmax(?:imum|length)?\s*[:=]?\s*(\d+)/i);
+    const rangeMatch = !minMatch && !maxMatch ? rawSpec.match(/(\d+)\s*(?:\.\.|–|—|-|to|den)\s*(\d+)/i) : null;
+
+    if (type === 'integer' || type === 'number') {
+      if (minMatch) minimum = Number(minMatch[1]);
+      if (maxMatch) maximum = Number(maxMatch[1]);
+      if (rangeMatch) {
+        minimum = Number(rangeMatch[1]);
+        maximum = Number(rangeMatch[2]);
+      }
+    } else if (type === 'string') {
+      if (minMatch) minLength = Number(minMatch[1]);
+      if (maxMatch) maxLength = Number(maxMatch[1]);
+      if (rangeMatch) {
+        minLength = Number(rangeMatch[1]);
+        maxLength = Number(rangeMatch[2]);
+      }
+    }
+
+    const explicitRequired = /\b(required|bat buoc|mandatory)\b/.test(specNorm);
+    const explicitOptional = /\b(optional|khong bat buoc)\b/.test(specNorm);
+    const required = isQueryMode
+      ? explicitRequired && !explicitOptional
+      : explicitRequired || (Boolean(enumValues) && !explicitOptional);
+
+    if (type === 'string' && required && minLength === undefined && !format && !enumValues) {
+      minLength = 1;
+    }
+
+    seen.add(name.toLowerCase());
+    fields.push({
+      name,
+      label: name,
+      type,
+      format,
+      required,
+      minimum,
+      maximum,
+      minLength,
+      maxLength,
+      enum: enumValues,
+      domains: [],
+    });
+  }
+
+  // Fallback for login endpoints written like: Authenticate credentials (`email`, `password`)
+  if (!isQueryMode && fields.length === 0 && /\/(login|signin|authenticate)$/i.test(rawPath)) {
+    fields.push(
+      {
+        name: 'email',
+        label: 'Email',
+        type: 'string',
+        format: 'email',
+        required: true,
+        minLength: 5,
+        maxLength: 120,
+        domains: ['auth'],
+      },
+      {
+        name: 'password',
+        label: 'Password',
+        type: 'string',
+        required: true,
+        minLength: 6,
+        maxLength: 64,
+        domains: ['auth'],
+      },
+    );
+  }
+
+  // Also parse simple JSON request body code blocks (common in GitHub H4 REST API SRS docs)
+  if (!isQueryMode && fields.length === 0) {
+    const jsonBlock = text.match(/```json\s*([\s\S]*?)```/i);
+    if (jsonBlock) {
+      try {
+        const parsed = JSON.parse(jsonBlock[1]);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (seen.has(k.toLowerCase()) || pathParams.has(k.toLowerCase())) continue;
+            const t: ScannedFieldSpec['type'] =
+              typeof v === 'number'
+                ? Number.isInteger(v)
+                  ? 'integer'
+                  : 'number'
+                : typeof v === 'boolean'
+                  ? 'boolean'
+                  : 'string';
+            seen.add(k.toLowerCase());
+            fields.push({
+              name: k,
+              label: k,
+              type: t,
+              format:
+                t === 'string' && /email/i.test(k)
+                  ? 'email'
+                  : t === 'string' && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)
+                    ? 'date-time'
+                    : undefined,
+              required: true,
+              minLength: t === 'string' && !/email|date/i.test(k) ? 1 : undefined,
+              domains: [],
+            });
+          }
+        }
+      } catch {
+        // Ignore non-JSON examples
+      }
+    }
+  }
+
+  return fields;
+}
+
+function extractExplicitEndpointFromSection(
+  sec: FunctionalSection,
+): { method: HttpMethod; path: string } | null {
+  const endpointLine = sec.body.match(/[-*]\s*\*\*Endpoint:\*\*\s*`?(GET|POST|PUT|PATCH|DELETE)\s+(\/\S+?)`?(?:\s|$)/i);
+  if (endpointLine) {
+    const p = endpointLine[2].replace(/[`)\],.;:*'"]+$/, '');
+    if (p.length > 1 && !p.includes('*')) {
+      return { method: endpointLine[1].toUpperCase() as HttpMethod, path: p };
+    }
+  }
+
+  // Match explicit `METHOD /path` in title or opening line (skip multi-action VNPay/cart user stories)
+  const titleNorm = normAscii(sec.title);
+  const bodyNorm = normAscii(sec.body);
+  const epRegex = /(?:^|[\s(`"'*])(GET|POST|PUT|PATCH|DELETE)\s+(\/[a-zA-Z0-9._~/{}-]+)/i;
+
+  const titleMatch = sec.title.match(epRegex);
+  if (titleMatch) {
+    const p = titleMatch[2].replace(/[`)\],.;:*'"]+$/, '');
+    if (p.length > 1 && !p.includes('*')) {
+      return { method: titleMatch[1].toUpperCase() as HttpMethod, path: p };
+    }
+  }
+
+  const isMultiActionStory =
+    /\b(gio hang|cart)\b/.test(titleNorm) ||
+    (/\b(don hang|dat hang|checkout|order)\b/.test(titleNorm) && /\b(vnpay|ipn|callback)\b/.test(bodyNorm));
+  if (!isMultiActionStory) {
+    const firstNonEmptyLine = sec.body.split('\n').map((l) => l.trim()).find(Boolean) || '';
+    const lineMatch = firstNonEmptyLine.match(epRegex);
+    if (lineMatch) {
+      const p = lineMatch[2].replace(/[`)\],.;:*'"]+$/, '');
+      if (p.length > 1 && !p.includes('*')) {
+        return { method: lineMatch[1].toUpperCase() as HttpMethod, path: p };
+      }
+    }
+  }
+
+  return null;
+}
+
+function inferEndpointAuthAndStatuses(
+  fullText: string,
+  method: HttpMethod,
+  rawPath: string,
+  roleHints: { has401: boolean; has403: boolean },
+): {
+  requiresAuth: boolean;
+  has403: boolean;
+  has404: boolean;
+  has409: boolean;
+  successStatus: '200' | '201' | '204';
+} {
+  const norm = normAscii(fullText);
+
+  const isPublicPath = /\/(login|signin|register|signup|callback|health|ping)$/i.test(rawPath);
+  const explicitlyPublic = /\b(public endpoint|public api|no auth|unauthenticated allowed)\b/.test(norm);
+  const explicitlyProtected =
+    /\b(requires? (?:a valid )?(?:bearer|jwt|auth)|bearer jwt|authenticated (?:users?|guests?)|401\s+if\s+unauthenticated|jwt token is missing)\b/.test(
+      norm,
+    );
+
+  const requiresAuth =
+    isPublicPath || explicitlyPublic
+      ? false
+      : explicitlyProtected
+        ? true
+        : roleHints.has401 && !/products?$/i.test(rawPath);
+
+  const has403 = requiresAuth && (/\b(403|forbidden)\b/.test(norm) || roleHints.has403);
+  const has404 = /\{[^}]+\}/.test(rawPath) || /\b(404|not found)\b/.test(norm);
+  const has409 = /\b(409|conflict|already exists|already cancelled|duplicate|het hang|trung|double|da huy|cannot|khong the chuyen nguoc)\b/.test(
+    norm,
+  );
+
+  let successStatus: '200' | '201' | '204' =
+    method === 'POST' && !/cancel|callback|login|signin|coupons|process/i.test(rawPath) ? '201' : '200';
+  if (/\b204\b/.test(norm)) successStatus = '204';
+  else if (/\b201\b/.test(norm)) successStatus = '201';
+  else if (/\b200\b/.test(norm)) successStatus = '200';
+
+  return { requiresAuth, has403, has404, has409, successStatus };
 }
 
 function inferDomainSlug(titleAndBody: string): { domain: string; pluralPath: string; tag: string; idParam: string } {
@@ -392,46 +808,73 @@ function buildScannedDrafts(
       const full = `${sec.title}\n${sec.body}`;
       const norm = normAscii(full);
       const has409 = /\b(409|conflict|het hang|trung|double|da huy|cannot|khong the chuyen nguoc)\b/.test(norm);
-      const explicitLine = sec.body.match(/[-*]\s*\*\*Endpoint:\*\*\s*(GET|POST|PUT|PATCH|DELETE)\s+(\/\S+)/i);
+      const explicitEp = extractExplicitEndpointFromSection(sec);
+      const bodyIdMatch = /^API-\d+$/.test(sec.code)
+        ? sec.body.match(/[-*]\s*\*\*ID:\*\*\s*`?((?:FR|REQ|UC|US|API)-[A-Z0-9_-]+)`?/i)
+        : null;
+      const reqCode = bodyIdMatch ? bodyIdMatch[1].toUpperCase() : sec.code;
       const info = inferDomainSlug(sec.title || full);
+
+      // Skip cross-cutting error-handling / non-functional sections that do not define an API endpoint
+      if (
+        !explicitEp &&
+        /\b(error handling|standardized error|non-functional|performance|reliability|logging|monitoring|observability)\b/.test(
+          normAscii(sec.title),
+        )
+      ) {
+        continue;
+      }
 
       srsRequirements.push({
         id: `req_${crypto.randomUUID().slice(0, 8)}`,
-        code: sec.code,
-        title: sec.title,
-        module: info.tag,
+        code: reqCode,
+        title: sec.title.slice(0, 120),
+        module: sec.moduleTag || info.tag,
         description: sec.body.slice(0, 260).replace(/\s+/g, ' ').trim() || sec.title,
-        expectedMethod: explicitLine ? (explicitLine[1].toUpperCase() as HttpMethod) : undefined,
-        expectedPathPattern: explicitLine ? explicitLine[2] : undefined,
+        expectedMethod: explicitEp ? explicitEp.method : undefined,
+        expectedPathPattern: explicitEp ? explicitEp.path : undefined,
         businessRules: [sec.title],
         priority: 'HIGH',
         extractionSource: 'STRUCTURED',
       });
 
-      // 1. Explicit IEEE-830 Endpoint declaration
-      if (explicitLine) {
-        const method = explicitLine[1].toUpperCase() as HttpMethod;
-        const rawPath = explicitLine[2].trim();
-        const opSlug = rawPath
-          .split('/')
-          .filter((s) => s && !s.startsWith('{') && !/^api$|^v\d+$/i.test(s))
-          .map((s, idx) => (idx === 0 ? s : s[0].toUpperCase() + s.slice(1)))
-          .join('');
+      // 1. Explicit REST Endpoint declaration (IEEE 830 bullets, `- **Endpoint:**`, or H4 endpoint headings)
+      if (explicitEp) {
+        const { method, path: rawPath } = explicitEp;
+        const pathMeta = inferPathResourceMeta(rawPath, method, sec.moduleTag || info.tag);
+        const authStatus = inferEndpointAuthAndStatuses(full, method, rawPath, roleHints);
+        const inlineFields = parseInlineFieldsFromText(full, method, rawPath);
+        const isQueryMethod = method === 'GET' || method === 'DELETE';
+        const bodyFields = isQueryMethod
+          ? []
+          : inlineFields.length > 0
+            ? inlineFields
+            : fieldsForDomain(pathMeta.domain).length > 0
+              ? fieldsForDomain(pathMeta.domain)
+              : fieldsForDomain(info.domain);
+        const queryParams = isQueryMethod ? inlineFields : [];
+        const cleanTitle = sec.title
+          .replace(/`?(?:GET|POST|PUT|PATCH|DELETE)\s+\/[^\s`]+`?\s*(?:[—–-]\s*)?/i, '')
+          .trim();
+
         addDraft({
-          operationId: `${method.toLowerCase()}_${opSlug || sec.code.toLowerCase()}`.replace(/[^a-zA-Z0-9_]/g, '_'),
+          operationId: pathMeta.operationId,
           method,
           path: rawPath,
-          summary: `${sec.code}: ${sec.title}`,
-          description: sec.body.slice(0, 300),
-          tag: info.tag,
-          reqCode: sec.code,
-          domain: info.domain,
-          requiresAuth: roleHints.has401 && !/products?$/i.test(rawPath),
-          has403: roleHints.has403,
-          has404: /\{[^}]+\}/.test(rawPath) || /\b404\b/.test(norm),
-          has409,
-          fields: method === 'GET' || method === 'DELETE' ? [] : fieldsForDomain(info.domain),
-          responseIdField: info.idParam,
+          summary: `${reqCode}: ${(cleanTitle || `${method} ${rawPath}`).slice(0, 100)}`,
+          description: sec.body.slice(0, 320).replace(/\s+/g, ' ').trim() || sec.title,
+          tag: pathMeta.tag,
+          reqCode,
+          domain: pathMeta.domain,
+          requiresAuth: authStatus.requiresAuth,
+          has403: authStatus.has403,
+          has404: authStatus.has404,
+          has409: authStatus.has409,
+          fields: bodyFields,
+          queryParams,
+          successStatus: authStatus.successStatus,
+          explicitEndpoint: true,
+          responseIdField: pathMeta.responseIdField,
         });
         continue;
       }
@@ -842,7 +1285,24 @@ function compileDraftsToOpenApi31(
       schema: { type: 'string', minLength: 1 },
     }));
 
-    if (d.method === 'GET' && !pathParamNames.length && /product|catalog|pet/i.test(d.domain)) {
+    if (Array.isArray(d.queryParams) && d.queryParams.length > 0) {
+      for (const qp of d.queryParams) {
+        const qSchema: Record<string, unknown> = { type: qp.type };
+        if (qp.format) qSchema.format = qp.format;
+        if (qp.pattern) qSchema.pattern = qp.pattern;
+        if (qp.minimum !== undefined) qSchema.minimum = qp.minimum;
+        if (qp.maximum !== undefined) qSchema.maximum = qp.maximum;
+        if (qp.minLength !== undefined) qSchema.minLength = qp.minLength;
+        if (qp.maxLength !== undefined) qSchema.maxLength = qp.maxLength;
+        if (qp.enum && qp.enum.length > 0) qSchema.enum = qp.enum;
+        parameters.push({
+          name: qp.name,
+          in: 'query',
+          required: qp.required,
+          schema: qSchema,
+        });
+      }
+    } else if (d.method === 'GET' && !pathParamNames.length && /product|catalog|pet/i.test(d.domain)) {
       parameters.push({
         name: d.domain === 'pet' ? 'status' : 'sku',
         in: 'query',
@@ -869,7 +1329,9 @@ function compileDraftsToOpenApi31(
       if (f.required) requiredList.push(f.name);
     }
 
-    const successCode = d.method === 'POST' && !/cancel|callback|login|coupons/i.test(pathKey) ? '201' : '200';
+    const successCode =
+      d.successStatus ||
+      (d.method === 'POST' && !/cancel|callback|login|signin|coupons|process/i.test(pathKey) ? '201' : '200');
     const respProps: Record<string, unknown> = {
       ...(d.responseIdField ? { [d.responseIdField]: { type: 'string' } } : { ok: { type: 'boolean' } }),
       ...Object.fromEntries(
@@ -877,20 +1339,23 @@ function compileDraftsToOpenApi31(
       ),
     };
 
-    const responses: Record<string, unknown> = {
-      [successCode]: {
-        description: 'Success',
-        content: {
-          'application/json': {
-            schema: {
-              type: 'object',
-              required: Object.keys(respProps).slice(0, 1),
-              properties: respProps,
+    const responses: Record<string, unknown> =
+      successCode === '204'
+        ? { '204': { description: 'No Content' } }
+        : {
+            [successCode]: {
+              description: 'Success',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: Object.keys(respProps).slice(0, 1),
+                    properties: respProps,
+                  },
+                },
+              },
             },
-          },
-        },
-      },
-    };
+          };
     if (d.fields.length > 0 || parameters.length > 0) {
       responses['422'] = { description: 'Validation Error' };
     }
@@ -958,6 +1423,173 @@ function compileDraftsToOpenApi31(
   };
 }
 
+async function enhanceUnstructuredSrsWithAi(
+  cleanText: string,
+  deterministicDrafts: ScannedEndpointDraft[],
+  aiOptions?: ZeroCostAiCallOptions,
+): Promise<{ title?: string; drafts: ScannedEndpointDraft[] } | null> {
+  const hasExplicitOrRichDomain = deterministicDrafts.some(
+    (d) => d.explicitEndpoint || ['cart', 'coupon', 'order'].includes(d.domain),
+  );
+  if (hasExplicitOrRichDomain) return null;
+
+  const hasAiConfigured = Boolean(
+    (aiOptions?.apiKeys && aiOptions.apiKeys.length > 0) ||
+      aiOptions?.apiKey?.trim() ||
+      aiOptions?.openAiBaseUrl?.trim(),
+  );
+  if (!hasAiConfigured || !aiOptions) return null;
+
+  try {
+    const contentHash = crypto.createHash('sha256').update(cleanText.slice(0, 12000)).digest('hex').slice(0, 16);
+    const skillPrompt = buildSkillBoundedPrompt(
+      'qa-srs-mapper',
+      {
+        task: 'Extract concrete REST API endpoints, request fields, query parameters, auth flags, and HTTP statuses from this prose SRS document.',
+        srsDocument: cleanText.slice(0, 10000),
+      },
+      [
+        'Return strictly valid JSON matching the object schema { projectTitle?, endpoints: [...] }.',
+        'Ignore Out-of-Scope / Excluded features and wildcard role descriptions like /admin/*.',
+        'Use concrete REST paths starting with "/" and valid HTTP methods (GET, POST, PUT, PATCH, DELETE).',
+      ],
+    );
+
+    const aiRes = await runZeroCostAiStructuredJson(
+      skillPrompt.prompt,
+      {
+        type: 'object',
+        required: ['endpoints'],
+        properties: {
+          projectTitle: { type: 'string' },
+          endpoints: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: ['method', 'path', 'summary'],
+              properties: {
+                reqCode: { type: 'string' },
+                method: { type: 'string' },
+                path: { type: 'string' },
+                summary: { type: 'string' },
+                tag: { type: 'string' },
+                requiresAuth: { type: 'boolean' },
+                successStatus: { type: 'string' },
+                has403: { type: 'boolean' },
+                has404: { type: 'boolean' },
+                has409: { type: 'boolean' },
+                queryParams: { type: 'array', items: { type: 'object' } },
+                bodyFields: { type: 'array', items: { type: 'object' } },
+              },
+            },
+          },
+        },
+      },
+      {
+        ...aiOptions,
+        timeoutMs: aiOptions.timeoutMs ?? 20000,
+        cacheKey: `srs_api_scan:${skillPrompt.skillHash}:${contentHash}`,
+        operationHash: contentHash,
+      },
+    );
+
+    const parsed = JSON.parse(aiRes.text) as {
+      projectTitle?: string;
+      endpoints?: Array<{
+        reqCode?: string;
+        method?: string;
+        path?: string;
+        summary?: string;
+        tag?: string;
+        requiresAuth?: boolean;
+        successStatus?: string;
+        has403?: boolean;
+        has404?: boolean;
+        has409?: boolean;
+        queryParams?: Array<Partial<ScannedFieldSpec>>;
+        bodyFields?: Array<Partial<ScannedFieldSpec>>;
+      }>;
+    };
+    if (!Array.isArray(parsed.endpoints) || parsed.endpoints.length === 0) return null;
+
+    const validMethods = new Set<HttpMethod>(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+    const sanitizeField = (f: Partial<ScannedFieldSpec>): ScannedFieldSpec | null => {
+      if (!f || typeof f.name !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(f.name)) return null;
+      const t =
+        f.type === 'integer' || f.type === 'number' || f.type === 'boolean' || f.type === 'string'
+          ? f.type
+          : 'string';
+      return {
+        name: f.name,
+        label: f.label || f.name,
+        type: t,
+        format: typeof f.format === 'string' ? f.format : undefined,
+        required: Boolean(f.required),
+        minimum: typeof f.minimum === 'number' ? f.minimum : undefined,
+        maximum: typeof f.maximum === 'number' ? f.maximum : undefined,
+        minLength: typeof f.minLength === 'number' ? f.minLength : undefined,
+        maxLength: typeof f.maxLength === 'number' ? f.maxLength : undefined,
+        enum: Array.isArray(f.enum) ? f.enum.map(String).filter(Boolean) : undefined,
+        domains: [],
+      };
+    };
+
+    const aiDrafts: ScannedEndpointDraft[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < parsed.endpoints.length; i += 1) {
+      const ep = parsed.endpoints[i];
+      const method = String(ep.method || '').toUpperCase() as HttpMethod;
+      const rawPath = String(ep.path || '').trim();
+      if (!validMethods.has(method) || !rawPath.startsWith('/') || rawPath.length < 2 || rawPath.includes('*')) {
+        continue;
+      }
+      const normKey = `${method} ${rawPath.replace(/\{[^}]+\}/g, '{id}').toLowerCase()}`;
+      if (seen.has(normKey)) continue;
+      seen.add(normKey);
+
+      const pathMeta = inferPathResourceMeta(rawPath, method, ep.tag);
+      const reqCode = ep.reqCode?.trim() || `REQ-${String(i + 1).padStart(3, '0')}`;
+      const successStatus =
+        ep.successStatus === '200' || ep.successStatus === '201' || ep.successStatus === '204'
+          ? ep.successStatus
+          : undefined;
+      aiDrafts.push({
+        operationId: pathMeta.operationId,
+        method,
+        path: rawPath,
+        summary: `${reqCode}: ${(ep.summary || `${method} ${rawPath}`).slice(0, 100)}`,
+        description: ep.summary || `${method} ${rawPath}`,
+        tag: pathMeta.tag,
+        reqCode,
+        domain: pathMeta.domain,
+        requiresAuth: Boolean(ep.requiresAuth) && !/\/(login|signin|register|signup)$/i.test(rawPath),
+        has403: Boolean(ep.has403),
+        has404: Boolean(ep.has404) || /\{[^}]+\}/.test(rawPath),
+        has409: Boolean(ep.has409),
+        fields:
+          method === 'GET' || method === 'DELETE'
+            ? []
+            : (ep.bodyFields ?? []).map(sanitizeField).filter((x): x is ScannedFieldSpec => Boolean(x)),
+        queryParams:
+          method === 'GET' || method === 'DELETE'
+            ? (ep.queryParams ?? []).map(sanitizeField).filter((x): x is ScannedFieldSpec => Boolean(x))
+            : [],
+        successStatus,
+        explicitEndpoint: true,
+        responseIdField: pathMeta.responseIdField,
+      });
+    }
+
+    if (aiDrafts.length === 0) return null;
+    return {
+      title: typeof parsed.projectTitle === 'string' && parsed.projectTitle.trim() ? parsed.projectTitle.trim() : undefined,
+      drafts: aiDrafts,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function scanSrsToOpenApiSpec(params: {
   rawContent: string;
   title?: string;
@@ -982,7 +1614,9 @@ export async function scanSrsToOpenApiSpec(params: {
   const matrixFields = parseFieldValidationMatrices(cleanText);
   const roleHints = parseRolePermissionHints(cleanText);
   const rawScanned = buildScannedDrafts(cleanText, matrixFields, roleHints);
-  const drafts = ensureAuthLoginDraftIfProtected(rawScanned.drafts);
+  const aiEnhanced = await enhanceUnstructuredSrsWithAi(cleanText, rawScanned.drafts, params.aiOptions);
+  const effectiveTitle = params.title?.trim() || aiEnhanced?.title || meta.title;
+  const drafts = ensureAuthLoginDraftIfProtected(aiEnhanced?.drafts ?? rawScanned.drafts);
   const srsRequirements = rawScanned.srsRequirements;
 
   if (drafts.length === 0) {
@@ -997,7 +1631,7 @@ export async function scanSrsToOpenApiSpec(params: {
     : 'http://localhost:3000';
   const baseUrl = (params.baseUrlOverride?.trim() || defaultSandboxUrl).replace(/\/+$/, '');
   const openApiObj = compileDraftsToOpenApi31(
-    { title: meta.title, version: meta.version, baseUrl },
+    { title: effectiveTitle, version: meta.version, baseUrl },
     drafts,
   );
 
@@ -1035,7 +1669,7 @@ export async function scanSrsToOpenApiSpec(params: {
   const srs: SrsDocumentRecord = {
     id: `srs_${crypto.randomUUID().slice(0, 10)}`,
     specId: spec.id,
-    title: `${meta.title} (SRS)`,
+    title: `${effectiveTitle} (SRS)`,
     rawContent: raw,
     mappingStatus: 'APPROVED',
     requirements: mappedRequirements,
