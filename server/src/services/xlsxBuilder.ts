@@ -1363,7 +1363,7 @@ export function buildThreeSheetXlsx(
           ? 16
           : row.status === 'MISSING_API'
             ? 20
-            : row.status === 'RULE_GAP'
+            : row.status === 'RULE_GAP' || row.status === 'NEEDS_REVIEW'
               ? 24
               : 66;
       const rulesText =

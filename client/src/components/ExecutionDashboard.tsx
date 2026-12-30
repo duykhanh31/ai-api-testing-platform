@@ -53,7 +53,7 @@ export function ExecutionDashboard({
   const t = dict[lang];
   const [targetUrl, setTargetUrl] = useState('');
   const [opFilter, setOpFilter] = useState('ALL');
-  const [verdictFilter, setVerdictFilter] = useState<'ALL' | TestVerdict>('ALL');
+  const [onlyFailedApis, setOnlyFailedApis] = useState(false);
   const [perOpVerdict, setPerOpVerdict] = useState<Record<string, 'ALL' | TestVerdict>>({});
   const [expandedResOps, setExpandedResOps] = useState<Record<string, boolean>>({});
   const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
@@ -107,7 +107,6 @@ export function ExecutionDashboard({
 
   const filteredResults = activeResults.filter((r) => {
     if (opFilter !== 'ALL' && r.operationId !== opFilter) return false;
-    if (verdictFilter !== 'ALL' && r.verdict !== verdictFilter) return false;
     return true;
   });
 
@@ -397,21 +396,40 @@ export function ExecutionDashboard({
                 <span className="text-xs font-semibold uppercase text-slate-600">
                   {t.resultsHeading} ({filteredResults.length})
                 </span>
-                <div className="flex gap-1">
-                  {(['ALL', 'PASS', 'FAIL', 'SETUP_ERROR'] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => setVerdictFilter(v)}
-                      className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer ${
-                        verdictFilter === v
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white border border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {v}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-2 text-[11px]">
+                  <label className="inline-flex items-center gap-1 cursor-pointer font-medium text-rose-800">
+                    <input
+                      type="checkbox"
+                      checked={onlyFailedApis}
+                      onChange={(e) => setOnlyFailedApis(e.target.checked)}
+                    />
+                    <span>{t.onlyFailedApisLabel}</span>
+                  </label>
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const all: Record<string, boolean> = {};
+                      for (const o of activeSpec.operations) all[o.operationId] = true;
+                      for (const r of activeResults) all[r.operationId] = true;
+                      setExpandedResOps(all);
+                    }}
+                    className="text-[10px] text-blue-700 hover:underline cursor-pointer"
+                  >
+                    {t.expandAllApis}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const closed: Record<string, boolean> = {};
+                      for (const o of activeSpec.operations) closed[o.operationId] = false;
+                      for (const r of activeResults) closed[r.operationId] = false;
+                      setExpandedResOps(closed);
+                    }}
+                    className="text-[10px] text-slate-600 hover:underline cursor-pointer"
+                  >
+                    {t.collapseAllApis}
+                  </button>
                 </div>
               </div>
 
@@ -434,6 +452,8 @@ export function ExecutionDashboard({
                   .map((op) => {
                     const opRes = filteredResults.filter((r) => r.operationId === op.operationId);
                     if (opRes.length === 0) return null;
+                    const hasFailures = opRes.some((r) => r.verdict !== 'PASS');
+                    if (onlyFailedApis && !hasFailures) return null;
                     const localV = perOpVerdict[op.operationId] ?? 'ALL';
                     const shownRes =
                       localV === 'ALL' ? opRes : opRes.filter((r) => r.verdict === localV);

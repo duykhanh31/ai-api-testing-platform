@@ -19,13 +19,16 @@ import {
 } from '../services/testGenerator.ts';
 import {
   listAllQaSkills,
+  loadBundledSrsExample,
   loadBundledSrsTemplate,
 } from '../services/skillLoader.ts';
 import {
+  buildRuleCheckFromQuickRule,
   buildSrsToSwaggerRtm,
   extractSrsRequirements,
   synthesizeGapTestsFromRtm,
   tagTestCasesWithSrsRequirements,
+  type QuickBusinessRuleInput,
 } from '../services/srsMapper.ts';
 import {
   validateSuiteContracts,
@@ -328,6 +331,17 @@ export function createApiRouter(store: PlatformStore): Router {
   });
 
   // SRS Document Import & Requirements Traceability Matrix (SDLC Gate)
+  router.get('/srs-examples/:slug', (req, res) => {
+    const found = loadBundledSrsExample(String(req.params.slug || ''));
+    if (!found) {
+      res.status(404).json({ error: 'SRS example file not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${found.fileName}"`);
+    res.send(found.content);
+  });
+
   router.get('/specs/:specId/srs', (req, res) => {
     const spec = store.getSpec(req.params.specId);
     if (!spec) {
@@ -335,13 +349,105 @@ export function createApiRouter(store: PlatformStore): Router {
       return;
     }
     const bundle = store.getSrsBundleForSpec(spec.id);
+    const reusable = !bundle ? store.findReusableSrsForTitle(spec.id, spec.title) : undefined;
     if (!bundle) {
-      res.json({ srs: null, coverageReport: null });
+      res.json({
+        srs: null,
+        coverageReport: null,
+        reusableSrs: reusable ? { id: reusable.id, title: reusable.title, count: reusable.requirements.length } : null,
+      });
       return;
     }
     const freshReport = buildSrsToSwaggerRtm(bundle.srs, spec, store.listTestCases(spec.id));
     store.saveSrsCoverageReport(bundle.srs.id, freshReport);
-    res.json({ srs: bundle.srs, coverageReport: freshReport });
+    res.json({ srs: bundle.srs, coverageReport: freshReport, reusableSrs: null });
+  });
+
+  router.post('/specs/:specId/srs/inherit', (req, res) => {
+    const spec = store.getSpec(req.params.specId);
+    if (!spec) {
+      res.status(404).json({ error: 'Spec not found' });
+      return;
+    }
+    const reusable = store.findReusableSrsForTitle(spec.id, spec.title);
+    if (!reusable) {
+      res.status(404).json({ error: 'No previous SRS found for specifications with matching title.' });
+      return;
+    }
+    const srsDoc = {
+      ...reusable,
+      id: `srs_${crypto.randomUUID().slice(0, 10)}`,
+      specId: spec.id,
+      mappingStatus: 'DRAFT' as const,
+      lowPresenceConfirmed: false,
+      importedAt: new Date().toISOString(),
+    };
+    const coverageReport = buildSrsToSwaggerRtm(srsDoc, spec, store.listTestCases(spec.id));
+    store.saveSrsDocument(srsDoc, coverageReport);
+    res.json({ srs: srsDoc, coverageReport });
+  });
+
+  router.patch('/specs/:specId/srs/mappings', (req, res) => {
+    const spec = store.getSpec(req.params.specId);
+    if (!spec) {
+      res.status(404).json({ error: 'Spec not found' });
+      return;
+    }
+    const bundle = store.getSrsBundleForSpec(spec.id);
+    if (!bundle) {
+      res.status(404).json({ error: 'Import an SRS document for this specification first.' });
+      return;
+    }
+    const rawUpdates = Array.isArray(req.body?.updates) ? req.body.updates : [req.body];
+    const validOps = new Set(spec.operations.map((o) => o.operationId));
+
+    const nextRequirements = bundle.srs.requirements.map((reqItem) => {
+      const upd = rawUpdates.find(
+        (u: { requirementId?: string; requirementCode?: string }) =>
+          u &&
+          ((u.requirementId && u.requirementId === reqItem.id) ||
+            (u.requirementCode && u.requirementCode === reqItem.code)),
+      ) as
+        | {
+            operationIds?: string[] | null;
+            manualStatus?: 'MISSING_API' | 'NOT_APPLICABLE' | 'AUTO' | null;
+            quickRule?: QuickBusinessRuleInput | null;
+            clearQuickRules?: boolean;
+          }
+        | undefined;
+      if (!upd) return reqItem;
+
+      let next = { ...reqItem };
+      if (upd.manualStatus === 'MISSING_API' || upd.manualStatus === 'NOT_APPLICABLE') {
+        next.manualStatus = upd.manualStatus;
+        next.manualOperationIds = undefined;
+      } else if (upd.manualStatus === 'AUTO') {
+        next.manualStatus = undefined;
+        next.manualOperationIds = undefined;
+      } else if (Array.isArray(upd.operationIds)) {
+        const cleanIds = upd.operationIds.filter((id) => validOps.has(id));
+        next.manualOperationIds = cleanIds.length > 0 ? cleanIds : undefined;
+        next.manualStatus = cleanIds.length === 0 ? 'MISSING_API' : undefined;
+      }
+
+      if (upd.clearQuickRules) {
+        next.ruleChecks = undefined;
+      }
+      if (upd.quickRule && upd.quickRule.kind) {
+        const builtCheck = buildRuleCheckFromQuickRule(next.code, upd.quickRule);
+        next.ruleChecks = [...(next.ruleChecks ?? []), builtCheck];
+      }
+      return next;
+    });
+
+    const nextSrs = {
+      ...bundle.srs,
+      mappingStatus: 'DRAFT' as const,
+      requirements: nextRequirements,
+    };
+    const freshReport = buildSrsToSwaggerRtm(nextSrs, spec, store.listTestCases(spec.id));
+    store.saveSrsDocument(nextSrs, freshReport);
+    res.json({ srs: nextSrs, coverageReport: freshReport });
   });
 
   router.post('/specs/:specId/srs', async (req, res) => {
@@ -390,7 +496,37 @@ export function createApiRouter(store: PlatformStore): Router {
       res.status(404).json({ error: 'Spec not found' });
       return;
     }
-    const approved = store.approveSrsMapping(spec.id);
+    const bundle = store.getSrsBundleForSpec(spec.id);
+    if (!bundle) {
+      res.status(404).json({ error: 'Import an SRS document for this specification first.' });
+      return;
+    }
+    const preReport = buildSrsToSwaggerRtm(bundle.srs, spec, store.listTestCases(spec.id));
+    if ((preReport.needsReviewCount ?? 0) > 0) {
+      res.status(400).json({
+        error: `Cannot approve RTM while ${preReport.needsReviewCount} requirement(s) are in NEEDS_REVIEW. Assign an endpoint or mark Missing API / N/A first.`,
+      });
+      return;
+    }
+    const applicable = preReport.applicableRequirements ?? preReport.totalRequirements;
+    const presentCount = preReport.coveredCount + preReport.ruleGapCount;
+    if (applicable > 0 && presentCount === 0) {
+      res.status(400).json({
+        error:
+          '0% of applicable SRS requirements match this OpenAPI/Swagger specification. Verify that you selected the right SRS for this API.',
+      });
+      return;
+    }
+    const confirmLowPresence = Boolean(req.body?.confirmLowPresence);
+    if (applicable > 0 && preReport.endpointPresencePct < 50 && !confirmLowPresence) {
+      res.status(400).json({
+        error: `Low Swagger endpoint presence (${preReport.endpointPresencePct}%). Confirm partial Sprint implementation before approving RTM.`,
+        requiresLowPresenceConfirmation: true,
+      });
+      return;
+    }
+
+    const approved = store.approveSrsMapping(spec.id, confirmLowPresence);
     if (!approved) {
       res.status(404).json({ error: 'Import an SRS document for this specification first.' });
       return;

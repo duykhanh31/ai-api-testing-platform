@@ -815,16 +815,47 @@ export class PlatformStore {
       .run(JSON.stringify(report), report.mappingStatus ?? 'DRAFT', srsId);
   }
 
-  approveSrsMapping(specId: string): { srs: SrsDocumentRecord; coverageReport?: SrsCoverageReport } | undefined {
+  approveSrsMapping(
+    specId: string,
+    lowPresenceConfirmed = false,
+  ): { srs: SrsDocumentRecord; coverageReport?: SrsCoverageReport } | undefined {
     const bundle = this.getSrsBundleForSpec(specId);
     if (!bundle) return undefined;
+    const nextSrs: SrsDocumentRecord = {
+      ...bundle.srs,
+      mappingStatus: 'APPROVED',
+      lowPresenceConfirmed: lowPresenceConfirmed || bundle.srs.lowPresenceConfirmed,
+    };
     const nextReport = bundle.coverageReport
       ? { ...bundle.coverageReport, mappingStatus: 'APPROVED' as const }
       : undefined;
-    this.db
-      .prepare('UPDATE srs_documents SET mapping_status = ?, coverage_report_json = ? WHERE id = ?')
-      .run('APPROVED', nextReport ? JSON.stringify(nextReport) : null, bundle.srs.id);
+    this.saveSrsDocument(nextSrs, nextReport);
     return this.getSrsBundleForSpec(specId);
+  }
+
+  findReusableSrsForTitle(excludeSpecId: string, specTitle: string): SrsDocumentRecord | undefined {
+    const normTitle = specTitle.trim().toLowerCase();
+    if (!normTitle) return undefined;
+    const row = this.db
+      .prepare(`
+        SELECT d.*
+        FROM srs_documents d
+        JOIN specs s ON s.id = d.spec_id
+        WHERE d.spec_id != ? AND LOWER(TRIM(s.title)) = ?
+        ORDER BY d.imported_at DESC
+        LIMIT 1
+      `)
+      .get(excludeSpecId, normTitle) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return {
+      id: String(row.id),
+      specId: String(row.spec_id),
+      title: String(row.title),
+      rawContent: String(row.raw_content),
+      mappingStatus: row.mapping_status === 'APPROVED' ? 'APPROVED' : 'DRAFT',
+      requirements: JSON.parse(String(row.requirements_json)),
+      importedAt: String(row.imported_at),
+    };
   }
 
   // Test Runs & Results

@@ -137,9 +137,11 @@ export const api = {
     }),
 
   getSrs: (specId: string) =>
-    requestJson<{ srs: SrsDocumentRecord | null; coverageReport: SrsCoverageReport | null }>(
-      `/api/specs/${specId}/srs`,
-    ),
+    requestJson<{
+      srs: SrsDocumentRecord | null;
+      coverageReport: SrsCoverageReport | null;
+      reusableSrs?: { id: string; title: string; count: number } | null;
+    }>(`/api/specs/${specId}/srs`),
 
   importSrs: (
     specId: string,
@@ -153,10 +155,48 @@ export const api = {
       },
     ),
 
-  approveSrs: (specId: string) =>
+  inheritSrs: (specId: string) =>
+    requestJson<{ srs: SrsDocumentRecord; coverageReport: SrsCoverageReport }>(
+      `/api/specs/${specId}/srs/inherit`,
+      { method: 'POST' },
+    ),
+
+  updateSrsMappings: (
+    specId: string,
+    updates: Array<{
+      requirementId: string;
+      operationIds?: string[] | null;
+      manualStatus?: 'MISSING_API' | 'NOT_APPLICABLE' | 'AUTO' | null;
+      quickRule?: {
+        kind: 'SUM_EQUALS' | 'PRODUCT_EQUALS' | 'STATE_409_AFTER' | 'FIELD_EQUALS' | 'FIELD_GTE';
+        targetPath?: string;
+        arrayPath?: string;
+        itemValuePath?: string;
+        leftPath?: string;
+        rightPath?: string;
+        postSetupOperationId?: string;
+        expectedValue?: unknown;
+        expectedStatus?: number;
+        description?: string;
+      } | null;
+      clearQuickRules?: boolean;
+    }>,
+  ) =>
+    requestJson<{ srs: SrsDocumentRecord; coverageReport: SrsCoverageReport }>(
+      `/api/specs/${specId}/srs/mappings`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ updates }),
+      },
+    ),
+
+  approveSrs: (specId: string, confirmLowPresence = false) =>
     requestJson<{ srs: SrsDocumentRecord; coverageReport: SrsCoverageReport }>(
       `/api/specs/${specId}/srs/approve`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirmLowPresence }),
+      },
     ),
 
   generateSrsGapTests: (specId: string) =>

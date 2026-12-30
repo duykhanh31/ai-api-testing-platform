@@ -90,7 +90,6 @@ export function TestCaseStudio({
   const [preserveExistingAi, setPreserveExistingAi] = useState<boolean>(false);
   const [includeExtendedIstqb, setIncludeExtendedIstqb] = useState<boolean>(true);
   const [opScope, setOpScope] = useState<string>('ALL');
-  const [catFilter, setCatFilter] = useState<'ALL' | TestCategory>('ALL');
   const [perOpCatFilter, setPerOpCatFilter] = useState<Record<string, 'ALL' | TestCategory>>({});
   const [expandedOps, setExpandedOps] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
@@ -387,13 +386,13 @@ export function TestCaseStudio({
 
   const filteredTests = testCases.filter((tc) => {
     if (opScope !== 'ALL' && tc.operationId !== opScope) return false;
-    if (catFilter !== 'ALL' && tc.category !== catFilter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
       tc.stableId.toLowerCase().includes(q) ||
       tc.title.toLowerCase().includes(q) ||
-      tc.operationId.toLowerCase().includes(q)
+      tc.operationId.toLowerCase().includes(q) ||
+      (tc.requirementIds ?? []).some((r) => r.toLowerCase().includes(q))
     );
   });
 
@@ -634,40 +633,35 @@ export function TestCaseStudio({
                 className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded bg-white"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <div className="flex flex-wrap gap-1">
-                  {(['ALL', 'POSITIVE', 'NEGATIVE', 'BOUNDARY', 'STATEFUL', 'SECURITY'] as const).map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setCatFilter(cat)}
-                      className={`px-2 py-0.5 text-[11px] font-semibold rounded cursor-pointer ${
-                        catFilter === cat
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex gap-1 text-[10px]">
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                <span>
+                  {lang === 'vi'
+                    ? 'Bấm mở từng API để lọc theo loại test case bên trong:'
+                    : 'Expand each API to filter by test category inside:'}
+                </span>
+                <div className="flex gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       const all: Record<string, boolean> = {};
                       for (const o of activeSpec.operations) all[o.operationId] = true;
+                      for (const tc of testCases) all[tc.operationId] = true;
                       setExpandedOps(all);
                     }}
-                    className="text-blue-700 hover:underline cursor-pointer"
+                    className="text-blue-700 hover:underline cursor-pointer font-medium"
                   >
                     {t.expandAllApis}
                   </button>
                   <span className="text-slate-300">|</span>
                   <button
                     type="button"
-                    onClick={() => setExpandedOps({})}
-                    className="text-slate-600 hover:underline cursor-pointer"
+                    onClick={() => {
+                      const allClosed: Record<string, boolean> = {};
+                      for (const o of activeSpec.operations) allClosed[o.operationId] = false;
+                      for (const tc of testCases) allClosed[tc.operationId] = false;
+                      setExpandedOps(allClosed);
+                    }}
+                    className="text-slate-600 hover:underline cursor-pointer font-medium"
                   >
                     {t.collapseAllApis}
                   </button>
@@ -675,7 +669,7 @@ export function TestCaseStudio({
               </div>
             </div>
 
-            {/* Grouped by API Operation Accordion with Per-API Category Filters */}
+            {/* Grouped by API Operation Accordion with Single-Tier Per-API Category Filters */}
             <div className="divide-y divide-slate-200 max-h-[680px] overflow-y-auto">
               {[
                 ...activeSpec.operations,
@@ -694,7 +688,7 @@ export function TestCaseStudio({
                 .filter((op) => opScope === 'ALL' || op.operationId === opScope)
                 .map((op) => {
                   const opAllFiltered = filteredTests.filter((tc) => tc.operationId === op.operationId);
-                  if (opAllFiltered.length === 0 && (search.trim() || catFilter !== 'ALL' || op.method === 'CUSTOM')) return null;
+                  if (opAllFiltered.length === 0 && (search.trim() || op.method === 'CUSTOM')) return null;
                   const rawLocalCat = perOpCatFilter[op.operationId] ?? 'ALL';
                   const localCat =
                     rawLocalCat === 'ALL' || opAllFiltered.some((tc) => tc.category === rawLocalCat)
@@ -706,6 +700,23 @@ export function TestCaseStudio({
                       : opAllFiltered.filter((tc) => tc.category === localCat);
                   const isOpen = expandedOps[op.operationId] !== false;
                   const opCov = istqbReport?.operations.find((o) => o.operationId === op.operationId);
+                  const linkedReqs = Array.from(
+                    new Set(opAllFiltered.flatMap((tc) => tc.requirementIds ?? [])),
+                  );
+                  const catSummary = (
+                    [
+                      ['POS', 'POSITIVE'],
+                      ['NEG', 'NEGATIVE'],
+                      ['BND', 'BOUNDARY'],
+                      ['STF', 'STATEFUL'],
+                      ['SEC', 'SECURITY'],
+                    ] as const
+                  )
+                    .map(([short, full]) => ({
+                      short,
+                      cnt: opAllFiltered.filter((tc) => tc.category === full).length,
+                    }))
+                    .filter((x) => x.cnt > 0);
 
                   return (
                     <div key={op.operationId} className="bg-white">
@@ -725,12 +736,22 @@ export function TestCaseStudio({
                           <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono rounded bg-slate-800 text-white shrink-0">
                             {op.method}
                           </span>
-                          <span className="text-xs font-mono font-semibold text-slate-900 truncate">
-                            {op.path}
-                          </span>
-                          <span className="text-[11px] text-slate-500 shrink-0">
-                            ({opAllFiltered.length})
-                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-mono font-semibold text-slate-900 truncate">
+                                {op.path}
+                              </span>
+                              <span className="text-[11px] text-slate-500 shrink-0">
+                                ({opAllFiltered.length})
+                              </span>
+                            </div>
+                            {catSummary.length > 0 && (
+                              <div className="text-[9px] font-mono text-slate-500 truncate">
+                                {catSummary.map((c) => `${c.short} ${c.cnt}`).join(' · ')}
+                                {linkedReqs.length > 0 ? ` · ${linkedReqs.length} REQ` : ''}
+                              </div>
+                            )}
+                          </div>
                         </button>
 
                         <div className="flex items-center gap-1 shrink-0">

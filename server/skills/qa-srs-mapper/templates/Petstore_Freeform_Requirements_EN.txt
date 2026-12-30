@@ -1,0 +1,18 @@
+Petstore Retail Platform — Plain-Text Business Requirements (No REQ Codes / No Paths)
+
+## Pet Catalog
+1. The system shall allow store staff to add a new pet with a required name and photo URLs to the catalog.
+2. The system shall allow store staff to update an existing pet record in the catalog.
+3. Customers shall be able to filter and find pets by status (available, pending, or sold).
+4. Customers shall be able to retrieve pet details by numeric ID, returning 404 when the pet does not exist.
+5. Store administrators must be able to delete a pet record from the catalog.
+
+## Store Orders & User Accounts
+6. Customers must be able to place a store order for a pet with a positive quantity >= 1.
+7. Customers shall be able to retrieve an existing store order detail by ID.
+8. Visitors shall be able to create a new user account with username, email, and password.
+9. Registered users shall be able to login to the store using username and password.
+
+## Veterinary Compliance & Non-Functional Rules
+10. Veterinarians must be able to upload and record a mandatory vaccination certificate before a pet is marked sold.
+11. System audit logs must be retained in cold archive storage for at least 365 days.

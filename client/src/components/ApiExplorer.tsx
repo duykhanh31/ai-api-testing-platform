@@ -8,16 +8,23 @@ import {
   Save,
   Sparkles,
   FileCode2,
+  FileText,
+  Download,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { api, type CleanSpec } from '../api';
+import { readUploadedRequirementFile } from '../docxReader';
 import { dict, type Lang } from '../i18n';
 import type {
   FieldConstraint,
   ParsedOperation,
   PrerequisiteRecipe,
+  SrsCoverageReport,
+  SrsDocumentRecord,
   TestCase,
 } from '../../../shared/types';
-import { SrsMappingPanel } from './SrsMappingPanel';
+import { SrsMappingPanel, SRS_DOWNLOAD_EXAMPLES } from './SrsMappingPanel';
 
 const METHOD_COLORS: Record<string, string> = {
   GET: 'bg-blue-100 text-blue-800 border-blue-200',
@@ -55,10 +62,22 @@ export function ApiExplorer({
   onNavigateToStudio,
 }: Props) {
   const t = dict[lang];
-  const [importMode, setImportMode] = useState<'URL' | 'RAW'>('URL');
+  const [importMode, setImportMode] = useState<'KEEP_CURRENT' | 'URL' | 'RAW'>(
+    activeSpec ? 'KEEP_CURRENT' : 'URL',
+  );
   const [rawInput, setRawInput] = useState('');
   const [versionLabel, setVersionLabel] = useState('');
   const [baseUrlOverride, setBaseUrlOverride] = useState('');
+
+  // Unified SDLC Step 1 (BA SRS / Requirement) state
+  const [srsTitleInput, setSrsTitleInput] = useState('');
+  const [srsRawInput, setSrsRawInput] = useState('');
+  const [srsDoc, setSrsDoc] = useState<SrsDocumentRecord | null>(null);
+  const [srsReport, setSrsReport] = useState<SrsCoverageReport | null>(null);
+  const [reusableSrs, setReusableSrs] = useState<{ id: string; title: string; count: number } | null>(null);
+  const [isSdlcCardOpen, setIsSdlcCardOpen] = useState(!activeSpec);
+  const [showExampleMenu, setShowExampleMenu] = useState(false);
+
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -78,8 +97,39 @@ export function ApiExplorer({
       if (!selectedOpId || !activeSpec.operations.some((o) => o.operationId === selectedOpId)) {
         setSelectedOpId(activeSpec.operations[0]?.operationId ?? null);
       }
+    } else {
+      setIsSdlcCardOpen(true);
+      setImportMode('URL');
     }
   }, [activeSpec, selectedOpId]);
+
+  useEffect(() => {
+    if (!activeSpec) {
+      setSrsDoc(null);
+      setSrsReport(null);
+      setReusableSrs(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getSrs(activeSpec.id)
+      .then((res) => {
+        if (cancelled) return;
+        setSrsDoc(res.srs);
+        setSrsReport(res.coverageReport);
+        setReusableSrs(res.reusableSrs ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSrsDoc(null);
+          setSrsReport(null);
+          setReusableSrs(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSpec?.id, testCasesCount]);
 
   const selectedOp: ParsedOperation | undefined = activeSpec?.operations.find(
     (o) => o.operationId === selectedOpId,
@@ -107,19 +157,60 @@ export function ApiExplorer({
     setError(null);
     setImporting(true);
     try {
-      const trimmedRaw = rawInput.trim();
-      const pastedUrlInRaw = importMode === 'RAW' && /^https?:\/\/\S+$/i.test(trimmedRaw);
-      if (pastedUrlInRaw) {
-        onUrlInputChange(trimmedRaw);
-        setImportMode('URL');
+      let targetSpecId = activeSpec?.id;
+      const effectiveMode = !activeSpec && importMode === 'KEEP_CURRENT' ? 'URL' : importMode;
+
+      // Step A: Import or keep OpenAPI/Swagger specification
+      if (effectiveMode !== 'KEEP_CURRENT') {
+        const trimmedRaw = rawInput.trim();
+        const pastedUrlInRaw = effectiveMode === 'RAW' && /^https?:\/\/\S+$/i.test(trimmedRaw);
+        if (pastedUrlInRaw) {
+          onUrlInputChange(trimmedRaw);
+          setImportMode('URL');
+        }
+        const res = await api.importSpec({
+          url: effectiveMode === 'URL' ? urlInput : pastedUrlInRaw ? trimmedRaw : undefined,
+          rawContent: effectiveMode === 'RAW' && !pastedUrlInRaw ? rawInput : undefined,
+          baseUrlOverride: baseUrlOverride || undefined,
+          versionLabel,
+        });
+        targetSpecId = res.spec.id;
+        onSpecImported(res.spec, res.recipes);
       }
-      const res = await api.importSpec({
-        url: importMode === 'URL' ? urlInput : pastedUrlInRaw ? trimmedRaw : undefined,
-        rawContent: importMode === 'RAW' && !pastedUrlInRaw ? rawInput : undefined,
-        baseUrlOverride: baseUrlOverride || undefined,
-        versionLabel,
-      });
-      onSpecImported(res.spec, res.recipes);
+
+      if (!targetSpecId) {
+        throw new Error(
+          lang === 'vi'
+            ? 'Vui lòng nhập đường dẫn hoặc file OpenAPI / Swagger.'
+            : 'Please provide an OpenAPI / Swagger URL or file.',
+        );
+      }
+
+      // Step B: Attach & map SRS / Requirement document if provided
+      if (srsRawInput.trim()) {
+        let contentToImport = srsRawInput.trim();
+        if (/^https?:\/\/\S+$/i.test(contentToImport)) {
+          const resp = await fetch(contentToImport);
+          if (!resp.ok) throw new Error(`Failed to fetch SRS URL (HTTP ${resp.status})`);
+          contentToImport = await resp.text();
+        }
+        const srsRes = await api.importSrs(targetSpecId, {
+          title: srsTitleInput.trim() || undefined,
+          rawContent: contentToImport,
+        });
+        setSrsDoc(srsRes.srs);
+        setSrsReport(srsRes.coverageReport);
+        setReusableSrs(null);
+      } else if (effectiveMode === 'KEEP_CURRENT') {
+        throw new Error(
+          lang === 'vi'
+            ? 'Hãy dán hoặc chọn file SRS/Requirement ở cột ① (hoặc chọn tab Link/File ở cột ② để nhập Swagger mới).'
+            : 'Paste or upload an SRS/Requirement file in column ① (or switch column ② to import a new Swagger).',
+        );
+      }
+
+      setIsSdlcCardOpen(false);
+      setImportMode('KEEP_CURRENT');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -133,6 +224,19 @@ export function ApiExplorer({
     const text = await file.text();
     setImportMode('RAW');
     setRawInput(text);
+  };
+
+  const handleSrsFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const extractedText = await readUploadedRequirementFile(file);
+      setSrsTitleInput(file.name.replace(/\.[^.]+$/, ''));
+      setSrsRawInput(extractedText);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSaveBaseUrl = async () => {
@@ -211,112 +315,260 @@ export function ApiExplorer({
 
   return (
     <div className="space-y-4">
-      {/* Spec Importer Card */}
+      {/* Unified SDLC Input Card: ① Business SRS/Requirement (BA) <-> ② OpenAPI/Swagger (Dev) */}
       <section className="bg-white border border-slate-200 rounded-lg p-4">
-        <form onSubmit={handleImport} className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">{t.importHeading}</h2>
-              <div className="inline-flex rounded-md border border-slate-200 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setImportMode('URL')}
-                  className={`px-2.5 py-1 rounded ${importMode === 'URL' ? 'bg-slate-900 text-white font-medium' : 'text-slate-600'}`}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-sm font-semibold text-slate-900">{t.sdlcCardTitle}</h2>
+            {activeSpec && !isSdlcCardOpen && (
+              <div className="flex items-center gap-1.5 text-xs flex-wrap">
+                <span
+                  className={`px-2 py-0.5 rounded border font-medium ${
+                    srsDoc
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
                 >
-                  {t.importUrlMode}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setImportMode('RAW')}
-                  className={`px-2.5 py-1 rounded ${importMode === 'RAW' ? 'bg-slate-900 text-white font-medium' : 'text-slate-600'}`}
-                >
-                  {t.importRawMode}
-                </button>
-              </div>
-            </div>
-
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer hover:text-slate-900">
-              <Upload className="w-3.5 h-3.5" />
-              <span>{t.loadFile}</span>
-              <input
-                type="file"
-                accept=".json,.yaml,.yml"
-                onChange={handleFileUpload}
-                className="sr-only"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-            {importMode === 'URL' ? (
-              <div className="md:col-span-6">
-                <label htmlFor="swagger-url" className="sr-only">Swagger URL</label>
-                <input
-                  id="swagger-url"
-                  type="url"
-                  required
-                  value={urlInput}
-                  onChange={(e) => onUrlInputChange(e.target.value)}
-                  placeholder={t.importUrlPlaceholder}
-                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md font-mono focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-              </div>
-            ) : (
-              <div className="md:col-span-6">
-                <label htmlFor="swagger-raw" className="sr-only">Raw OpenAPI Content</label>
-                <textarea
-                  id="swagger-raw"
-                  rows={2}
-                  required
-                  value={rawInput}
-                  onChange={(e) => setRawInput(e.target.value)}
-                  placeholder="Paste OpenAPI 3.0 / 3.1 JSON or YAML..."
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md font-mono focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
+                  ① SRS: {srsDoc ? `${srsDoc.title} (${srsDoc.requirements.length} REQs · ${srsDoc.mappingStatus})` : lang === 'vi' ? 'Chưa gắn' : 'None'}
+                </span>
+                <span className="text-slate-400">↔</span>
+                <span className="px-2 py-0.5 rounded border bg-slate-100 text-slate-800 border-slate-200 font-medium">
+                  ② Swagger: {activeSpec.title} ({activeSpec.operations.length} APIs)
+                </span>
               </div>
             )}
+          </div>
 
-            <div className="md:col-span-3">
-              <label htmlFor="base-override" className="sr-only">Base URL Override</label>
-              <input
-                id="base-override"
-                type="text"
-                value={baseUrlOverride}
-                onChange={(e) => setBaseUrlOverride(e.target.value)}
-                placeholder="Base URL (auto-detected)"
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md font-mono"
-              />
+          {activeSpec && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!isSdlcCardOpen) {
+                  setImportMode('KEEP_CURRENT');
+                  if (srsDoc && !srsRawInput) {
+                    setSrsTitleInput(srsDoc.title);
+                    setSrsRawInput(srsDoc.rawContent);
+                  }
+                }
+                setIsSdlcCardOpen((v) => !v);
+              }}
+              className="px-2.5 py-1 text-xs font-medium border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{isSdlcCardOpen ? t.cancel : t.sdlcEditInputsBtn}</span>
+              {isSdlcCardOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </div>
+
+        {isSdlcCardOpen && (
+          <form onSubmit={handleImport} className="mt-3 space-y-3 border-t border-slate-100 pt-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Column 1: BA SRS / Requirement Input */}
+              <div className="border border-indigo-200/80 bg-indigo-50/20 rounded-md p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                    <span className="text-xs font-semibold text-slate-900">{t.sdlcSrsColTitle}</span>
+                  </div>
+                  <div className="flex items-center gap-2 relative">
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setShowExampleMenu((v) => !v)}
+                        className="text-[11px] text-indigo-700 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>{t.sdlcDownloadExamples}</span>
+                      </button>
+                      {showExampleMenu && (
+                        <div className="absolute right-0 mt-1 w-80 bg-white border border-slate-200 rounded-md shadow-lg z-20 py-1">
+                          {SRS_DOWNLOAD_EXAMPLES.map((ex) => (
+                            <a
+                              key={ex.slug}
+                              href={`/api/srs-examples/${ex.slug}`}
+                              onClick={() => setShowExampleMenu(false)}
+                              className="block px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100"
+                            >
+                              {ex.label}
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <label className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 px-2 py-0.5 rounded cursor-pointer hover:bg-slate-50">
+                      <Upload className="w-3 h-3" />
+                      <span>{t.srsUploadFile}</span>
+                      <input
+                        type="file"
+                        accept=".md,.txt,.csv,.json,.docx"
+                        onChange={handleSrsFileUpload}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <input
+                  type="text"
+                  value={srsTitleInput}
+                  onChange={(e) => setSrsTitleInput(e.target.value)}
+                  placeholder={
+                    lang === 'vi'
+                      ? 'Tên tài liệu SRS (tùy chọn — tự lấy tên file nếu tải lên)'
+                      : 'SRS Title (optional — auto-filled from uploaded filename)'
+                  }
+                  className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded bg-white"
+                />
+                <textarea
+                  rows={4}
+                  value={srsRawInput}
+                  onChange={(e) => setSrsRawInput(e.target.value)}
+                  placeholder={
+                    lang === 'vi'
+                      ? 'Dán bất kỳ SRS / Requirement nào (User Story "Là... tôi muốn...", câu "phải/shall", Given/When/Then, bảng BA Markdown/CSV, link URL .md/.txt hoặc chọn file .docx/.md ở trên)...'
+                      : 'Paste any SRS / Requirements (User Stories, "The system shall...", Given/When/Then, Markdown/CSV tables, raw .md URL, or upload .docx/.md above)...'
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white font-mono"
+                />
+              </div>
+
+              {/* Column 2: Developer OpenAPI / Swagger Input */}
+              <div className="border border-slate-200 bg-slate-50/50 rounded-md p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-xs font-semibold text-slate-900">{t.sdlcSwaggerColTitle}</span>
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex rounded border border-slate-200 bg-white p-0.5 text-[11px]">
+                      {activeSpec && (
+                        <button
+                          type="button"
+                          onClick={() => setImportMode('KEEP_CURRENT')}
+                          className={`px-2 py-0.5 rounded cursor-pointer ${
+                            importMode === 'KEEP_CURRENT'
+                              ? 'bg-slate-900 text-white font-medium'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {lang === 'vi' ? 'Spec Đang Mở' : 'Current Spec'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setImportMode('URL')}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${
+                          importMode === 'URL' ? 'bg-slate-900 text-white font-medium' : 'text-slate-600'
+                        }`}
+                      >
+                        {t.importUrlMode}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setImportMode('RAW')}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${
+                          importMode === 'RAW' ? 'bg-slate-900 text-white font-medium' : 'text-slate-600'
+                        }`}
+                      >
+                        {t.importRawMode}
+                      </button>
+                    </div>
+                    <label className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 px-2 py-0.5 rounded cursor-pointer hover:bg-slate-50">
+                      <Upload className="w-3 h-3" />
+                      <span>.json/.yaml</span>
+                      <input
+                        type="file"
+                        accept=".json,.yaml,.yml"
+                        onChange={handleFileUpload}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {importMode === 'KEEP_CURRENT' && activeSpec ? (
+                  <div className="p-3 bg-white border border-slate-200 rounded text-xs text-slate-700 space-y-1">
+                    <div className="font-semibold text-slate-900">
+                      {activeSpec.title} ({activeSpec.operations.length} APIs)
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500">{activeSpec.baseUrl}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {lang === 'vi'
+                        ? 'SRS ở cột ① sẽ đối chiếu trực tiếp vào Spec đang mở (không tạo trùng Spec mới). Chọn "Link Swagger URL" nếu muốn nhập Swagger khác.'
+                        : 'Column ① SRS will be mapped directly against this open spec without creating a duplicate spec.'}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {importMode === 'URL' ? (
+                      <input
+                        id="swagger-url"
+                        type="url"
+                        required
+                        value={urlInput}
+                        onChange={(e) => onUrlInputChange(e.target.value)}
+                        placeholder={t.importUrlPlaceholder}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white font-mono"
+                      />
+                    ) : (
+                      <textarea
+                        id="swagger-raw"
+                        rows={3}
+                        required
+                        value={rawInput}
+                        onChange={(e) => setRawInput(e.target.value)}
+                        placeholder="Paste OpenAPI 3.0 / 3.1 / Swagger 2.0 JSON or YAML..."
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white font-mono"
+                      />
+                    )}
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        id="base-override"
+                        type="text"
+                        value={baseUrlOverride}
+                        onChange={(e) => setBaseUrlOverride(e.target.value)}
+                        placeholder="Base URL (auto-detected)"
+                        className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
+                      />
+                      <input
+                        id="ver-label"
+                        value={versionLabel}
+                        onChange={(e) => setVersionLabel(e.target.value)}
+                        placeholder={t.specLabelPlaceholder}
+                        className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded bg-white"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
 
-            <div className="md:col-span-1">
-              <label htmlFor="ver-label" className="sr-only">Version Label</label>
-              <input
-                id="ver-label"
-                value={versionLabel}
-                onChange={(e) => setVersionLabel(e.target.value)}
-                placeholder={t.specLabelPlaceholder}
-                className="w-full px-2 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
-              />
-            </div>
-
-            <div className="md:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                {!srsRawInput.trim()
+                  ? t.sdlcNoSrsWarn
+                  : lang === 'vi'
+                    ? 'Sẵn sàng bóc tách yêu cầu SRS (Rule-based + SKILL.md) và đối chiếu với Swagger.'
+                    : 'Ready to parse SRS requirements (Rule-based + SKILL.md) and map against Swagger.'}
+              </span>
               <button
                 type="submit"
                 disabled={importing}
-                className="w-full px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium rounded-md flex items-center justify-center gap-1.5 cursor-pointer"
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 cursor-pointer"
               >
-                <Link2 className="w-4 h-4" />
-                {importing ? t.importingBtn : t.importBtn}
+                <Link2 className="w-3.5 h-3.5" />
+                {importing
+                  ? t.importingBtn
+                  : importMode === 'KEEP_CURRENT' && activeSpec
+                    ? t.sdlcUpdateSrsOnlyBtn
+                    : t.sdlcAnalyzeBothBtn}
               </button>
             </div>
-          </div>
 
-          {error && (
-            <div role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
-              {error}
-            </div>
-          )}
-        </form>
+            {error && (
+              <div role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
+                {error}
+              </div>
+            )}
+          </form>
+        )}
       </section>
 
       {!activeSpec ? (
@@ -330,7 +582,21 @@ export function ApiExplorer({
           <SrsMappingPanel
             lang={lang}
             activeSpec={activeSpec}
-            testCasesCount={testCasesCount}
+            srs={srsDoc}
+            report={srsReport}
+            reusableSrs={reusableSrs}
+            onSrsUpdated={(nextSrs, nextReport) => {
+              setSrsDoc(nextSrs);
+              setSrsReport(nextReport);
+            }}
+            onRequestOpenInput={() => {
+              setImportMode('KEEP_CURRENT');
+              if (srsDoc) {
+                setSrsTitleInput(srsDoc.title);
+                setSrsRawInput(srsDoc.rawContent);
+              }
+              setIsSdlcCardOpen(true);
+            }}
             onTestsChanged={onTestsChanged}
             onNavigateToStudio={onNavigateToStudio}
           />

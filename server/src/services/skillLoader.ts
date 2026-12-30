@@ -123,6 +123,44 @@ ${JSON.stringify(taskPayload)}`;
   };
 }
 
+export const BUNDLED_SRS_EXAMPLES: Record<string, { fileName: string; label: string }> = {
+  'minishop-ieee830': {
+    fileName: 'MiniShop_SRS_v1.md',
+    label: 'MiniShop V1 — IEEE-830 Structured SRS (.md)',
+  },
+  'minishop-userstories-vi': {
+    fileName: 'MiniShop_Freeform_UserStories_VI.md',
+    label: 'MiniShop — BA User Stories & Gherkin Tiếng Việt Tự Do (.md)',
+  },
+  'minishop-table-vi': {
+    fileName: 'MiniShop_BA_Table_VI.md',
+    label: 'MiniShop — Bảng Yêu Cầu BA Tiếng Việt (.md)',
+  },
+  'petstore-ieee830': {
+    fileName: 'Petstore_SRS_v3.md',
+    label: 'Swagger Petstore v3 — IEEE-830 SRS (.md)',
+  },
+  'petstore-freeform-en': {
+    fileName: 'Petstore_Freeform_Requirements_EN.txt',
+    label: 'Swagger Petstore v3 — Freeform "Shall" Requirements (.txt)',
+  },
+  'commerce-v1-v2': {
+    fileName: 'Commerce_SRS_v1_v2.md',
+    label: 'Commerce Contract V2.2/V2.3 — Regression SRS (.md)',
+  },
+};
+
+export function loadBundledSrsExample(slug: string): { fileName: string; content: string } | null {
+  const entry = BUNDLED_SRS_EXAMPLES[slug];
+  if (!entry) return null;
+  const filePath = path.join(SKILLS_ROOT, 'qa-srs-mapper', 'templates', entry.fileName);
+  if (!fs.existsSync(filePath)) return null;
+  return {
+    fileName: entry.fileName,
+    content: fs.readFileSync(filePath, 'utf-8'),
+  };
+}
+
 export function loadBundledSrsTemplate(templateName: 'minishop' | 'commerce'): {
   title: string;
   content: string;

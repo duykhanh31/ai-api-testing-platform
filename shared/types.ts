@@ -506,6 +506,8 @@ export interface SrsRuleCheckSpec {
   requestBodyOverride?: Record<string, unknown>;
 }
 
+export type RtmConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
+
 export interface SrsRequirement {
   id: string;
   code: string;
@@ -518,10 +520,20 @@ export interface SrsRequirement {
   businessRules: string[];
   ruleChecks?: SrsRuleCheckSpec[];
   priority: 'HIGH' | 'MEDIUM' | 'LOW';
+  extractionSource?: 'STRUCTURED' | 'FREEFORM_RULE' | 'AI_ASSISTED';
+  suggestedOperationIds?: string[];
+  manualOperationIds?: string[];
+  manualStatus?: 'MISSING_API' | 'NOT_APPLICABLE';
 }
 
 export type SrsMappingStatus = 'DRAFT' | 'APPROVED';
-export type RtmCoverageStatus = 'COVERED' | 'RULE_GAP' | 'MISSING_API' | 'UNMAPPED_API';
+export type RtmCoverageStatus =
+  | 'COVERED'
+  | 'RULE_GAP'
+  | 'NEEDS_REVIEW'
+  | 'MISSING_API'
+  | 'NOT_APPLICABLE'
+  | 'UNMAPPED_API';
 
 export interface SrsDocumentRecord {
   id: string;
@@ -530,6 +542,7 @@ export interface SrsDocumentRecord {
   rawContent: string;
   mappingStatus: SrsMappingStatus;
   requirements: SrsRequirement[];
+  lowPresenceConfirmed?: boolean;
   importedAt: string;
 }
 
@@ -541,6 +554,8 @@ export interface RtmMappingRow {
   operationIds: string[];
   endpoints: string[];
   status: RtmCoverageStatus;
+  confidence?: RtmConfidence;
+  manualOverride?: boolean;
   matchedRules: string[];
   missingRules: string[];
   suggestedAction: string;
@@ -552,9 +567,12 @@ export interface SrsCoverageReport {
   specId: string;
   mappingStatus: SrsMappingStatus;
   totalRequirements: number;
+  applicableRequirements?: number;
   coveredCount: number;
   ruleGapCount: number;
+  needsReviewCount?: number;
   missingApiCount: number;
+  notApplicableCount?: number;
   unmappedApiCount: number;
   endpointPresencePct: number;
   requirementCoveragePct: number;
