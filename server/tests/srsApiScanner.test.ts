@@ -321,6 +321,7 @@ describe('SRS-to-API Scanner: Standalone SRS Project Import & Per-API Test Gener
       // Check inline body & query constraints + auth flags
       const regOp = spec.operations.find((o) => o.path === '/api/v1/auth/register')!;
       assert.equal(regOp.authHeader, undefined, 'Register must be public');
+      assert.ok(!regOp.summary.includes('`'), `Expected clean summary without raw backticks, got: ${regOp.summary}`);
       assert.ok(regOp.responseStatuses.includes('201') && regOp.responseStatuses.includes('409'));
       const pwField = regOp.bodyFields.find((f) => f.name === 'password');
       const fullNameField = regOp.bodyFields.find((f) => f.name === 'fullName');
@@ -451,5 +452,73 @@ describe('SRS-to-API Scanner: Standalone SRS Project Import & Per-API Test Gener
       'POST /api/v1/tasks',
       'DELETE /api/v1/tasks/{id}',
     ]);
+  });
+
+  it('scans pure prose Vietnamese SRS without explicit paths into clean /books & /loans APIs, runs 100% PASS on Sandbox, and returns 404 JSON for unknown /api routes', async () => {
+    const PROSE_LIBRARY_VI_SRS = `# Hệ thống Quản lý Thư viện Trực tuyến
+## Yêu cầu chức năng
+- Cho phép bạn đọc tìm kiếm danh sách sách theo từ khóa.
+- Cho phép thủ thư thêm sách mới vào kho thư viện.
+- Cho phép bạn đọc mượn sách và hủy phiếu mượn sách.
+- Bắt buộc đăng nhập (401 Unauthorized) cho các thao tác thêm và mượn sách.
+`;
+
+    const store = new PlatformStore(':memory:');
+    const server = http.createServer(createApp(store));
+    let apiUrl = '';
+    await new Promise<void>((r) =>
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') apiUrl = `http://127.0.0.1:${addr.port}`;
+        r();
+      }),
+    );
+
+    try {
+      // Unknown /api/* routes must return JSON 404, never SPA 200 HTML
+      const notFoundRes = await fetch(`${apiUrl}/api/nonexistent-endpoint-check`);
+      assert.equal(notFoundRes.status, 404);
+      assert.match(notFoundRes.headers.get('content-type') || '', /application\/json/i);
+
+      const impRes = await fetch(`${apiUrl}/api/specs/import-srs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rawContent: PROSE_LIBRARY_VI_SRS }),
+      });
+      assert.equal(impRes.status, 200);
+      const { spec } = (await impRes.json()) as { spec: SpecRecord };
+
+      const paths = spec.operations.map((o) => `${o.method} ${o.path}`);
+      assert.ok(!paths.some((p) => /phep/i.test(p)), `Must not use Vietnamese stopword "phep" as path: ${paths.join(', ')}`);
+      assert.ok(paths.includes('GET /books'), `Expected GET /books in ${paths.join(', ')}`);
+      assert.ok(paths.includes('POST /books'), `Expected POST /books in ${paths.join(', ')}`);
+      assert.ok(paths.includes('POST /loans'), `Expected POST /loans in ${paths.join(', ')}`);
+      assert.ok(paths.includes('POST /loans/{loanId}/cancel'), `Expected POST /loans/{loanId}/cancel in ${paths.join(', ')}`);
+      assert.ok(paths.includes('POST /auth/login'), `Expected auto-synthesized POST /auth/login in ${paths.join(', ')}`);
+
+      await fetch(`${apiUrl}/api/specs/${spec.id}/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'SCHEMA_ONLY', includeExtendedIstqb: true }),
+      });
+
+      const runRes = await fetch(`${apiUrl}/api/specs/${spec.id}/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine: 'PLAYWRIGHT' }),
+      });
+      assert.equal(runRes.status, 200);
+      const runBody = (await runRes.json()) as {
+        run: { total: number; passed: number; failed: number; setupErrors: number };
+        results: Array<{ stableId: string; verdict: string; failureReason?: string }>;
+      };
+      const nonPass = runBody.results.filter((r) => r.verdict !== 'PASS');
+      assert.equal(runBody.run.setupErrors, 0, `Expected 0 SETUP_ERROR on prose VI Sandbox, got: ${JSON.stringify(nonPass.slice(0, 5))}`);
+      assert.equal(runBody.run.failed, 0, `Expected 0 FAIL on prose VI Sandbox, got: ${JSON.stringify(nonPass.slice(0, 5))}`);
+      assert.equal(runBody.run.passed, runBody.run.total);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      store.close();
+    }
   });
 });

@@ -744,6 +744,55 @@ function inferEndpointAuthAndStatuses(
   return { requiresAuth, has403, has404, has409, successStatus };
 }
 
+function formatCleanSummary(raw: string, maxLen = 80): string {
+  let cleaned = raw
+    .replace(/`+/g, '')
+    .replace(/\*{1,2}/g, '')
+    .replace(
+      /\s*\((?:[^)]*\b(?:string|integer|int|number|boolean|required|optional|enum\s*:|valid email|date string|min\s+\d|max\s+\d|\d+\s*\.\.\s*\d)[^)]*)\)/gi,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const beforeReturn = cleaned.replace(/\.\s+(?:Return|Returns|Reject|Trả về)\b.*$/i, '').trim();
+  if (beforeReturn.length >= 18) {
+    cleaned = beforeReturn;
+  }
+
+  cleaned = cleaned.replace(/[,;:\s]+$/, '');
+  if (cleaned.length <= maxLen) return cleaned;
+
+  const cut = cleaned.slice(0, maxLen - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  const safeCut = lastSpace >= Math.floor(maxLen * 0.55) ? cut.slice(0, lastSpace) : cut;
+  return `${safeCut.replace(/[,;:\s]+$/, '')}…`;
+}
+
+function buildDefaultLoginFields(): ScannedFieldSpec[] {
+  return [
+    {
+      name: 'email',
+      label: 'Email',
+      type: 'string',
+      format: 'email',
+      required: true,
+      minLength: 5,
+      maxLength: 120,
+      domains: ['auth'],
+    },
+    {
+      name: 'password',
+      label: 'Password',
+      type: 'string',
+      required: true,
+      minLength: 6,
+      maxLength: 64,
+      domains: ['auth'],
+    },
+  ];
+}
+
 function inferDomainSlug(titleAndBody: string): { domain: string; pluralPath: string; tag: string; idParam: string } {
   const norm = normAscii(titleAndBody);
   if (/\b(gio hang|cart|basket)\b/.test(norm)) {
@@ -767,10 +816,39 @@ function inferDomainSlug(titleAndBody: string): { domain: string; pluralPath: st
   if (/\b(tiem chung|vaccination|vaccine)\b/.test(norm)) {
     return { domain: 'vaccination', pluralPath: '/vaccinations', tag: 'Veterinary', idParam: 'vaccinationId' };
   }
+  if (/\b(phieu muon|muon sach|muon tra|loan|borrow)\b/.test(norm)) {
+    return { domain: 'loan', pluralPath: '/loans', tag: 'Loans & Borrowing', idParam: 'loanId' };
+  }
+  if (/\b(sach|thu vien|book|library)\b/.test(norm)) {
+    return { domain: 'book', pluralPath: '/books', tag: 'Books & Library', idParam: 'bookId' };
+  }
+  if (/\b(dat phong|khach san|phong|booking|reservation|hotel|room)\b/.test(norm)) {
+    return { domain: 'booking', pluralPath: '/bookings', tag: 'Bookings & Rooms', idParam: 'bookingId' };
+  }
+  if (/\b(giao dich|hoa don|payment|invoice)\b/.test(norm)) {
+    return { domain: 'payment', pluralPath: '/payments', tag: 'Payments', idParam: 'paymentId' };
+  }
+  if (/\b(nhan vien|employee|staff)\b/.test(norm)) {
+    return { domain: 'employee', pluralPath: '/employees', tag: 'Employees', idParam: 'employeeId' };
+  }
+  if (/\b(lich hen|lich kham|benh nhan|appointment|patient)\b/.test(norm)) {
+    return { domain: 'appointment', pluralPath: '/appointments', tag: 'Appointments', idParam: 'appointmentId' };
+  }
+  if (/\b(cong viec|nhiem vu|task|todo)\b/.test(norm)) {
+    return { domain: 'task', pluralPath: '/tasks', tag: 'Tasks', idParam: 'taskId' };
+  }
   if (/\b(nguoi dung|tai khoan|user|account|dang nhap|login)\b/.test(norm)) {
     return { domain: 'user', pluralPath: '/users', tag: 'Users & Auth', idParam: 'userId' };
   }
-  const words = norm.split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !/^(quan|chuc|nang|system|shall|must)$/.test(w));
+  const words = norm
+    .split(/[^a-z0-9]+/)
+    .filter(
+      (w) =>
+        w.length >= 4 &&
+        !/^(quan|chuc|nang|system|shall|must|should|allow|phep|duoc|khong|nguoi|dung|danh|kiem|them|xoa|cap|nhat|thao|buoc|dang|nhap|theo|khoa|moi|vao|kho|ban|doc|thu|vien|truc|tuyen|hoac|bang|tren|duoi|phan|mem|yeu|cau)$/.test(
+          w,
+        ),
+    );
   const base = words[0] || 'items';
   const plural = base.endsWith('s') ? base : `${base}s`;
   return {
@@ -861,7 +939,7 @@ function buildScannedDrafts(
           operationId: pathMeta.operationId,
           method,
           path: rawPath,
-          summary: `${reqCode}: ${(cleanTitle || `${method} ${rawPath}`).slice(0, 100)}`,
+          summary: `${reqCode}: ${formatCleanSummary(cleanTitle || `${method} ${rawPath}`)}`,
           description: sec.body.slice(0, 320).replace(/\s+/g, ' ').trim() || sec.title,
           tag: pathMeta.tag,
           reqCode,
@@ -1129,7 +1207,7 @@ function buildScannedDrafts(
         operationId: `${method.toLowerCase()}_${info.domain}_${sec.code.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
         method,
         path,
-        summary: `${sec.code}: ${sec.title}`,
+        summary: `${sec.code}: ${formatCleanSummary(sec.title)}`,
         description: sec.body.slice(0, 240) || sec.title,
         tag: info.tag,
         reqCode: sec.code,
@@ -1160,16 +1238,49 @@ function buildScannedDrafts(
     if (/\b(aes-256|tls 1\.3|cold archive|365 days|kms keys|do phan giai|1920x1080)\b/.test(norm) && !req.expectedPathPattern) {
       continue;
     }
+    // Skip cross-cutting auth policy bullets (roleHints.has401 already captures 401 and ensureAuthLoginDraftIfProtected adds POST /auth/login)
+    if (
+      !req.expectedPathPattern &&
+      /\b(bat buoc dang nhap|yeu cau dang nhap|requires? authentication|requires? login)\b/.test(norm) &&
+      !/\b(tra ve token|return.*token|endpoint)\b/.test(norm)
+    ) {
+      continue;
+    }
+
     const info = inferDomainSlug(full);
     const has409 = /\b(409|conflict|trung|duplicate|het hang|lan thu hai|lan hai)\b/.test(norm);
     let method: HttpMethod = req.expectedMethod || 'GET';
     let path = req.expectedPathPattern || info.pluralPath;
+    const hasCreateVerb = /\b(tao|them|dang ky|khoi tao|dat|muon|ap ma|upload|record|add|create|register|place|apply|book|borrow)\b/.test(norm);
+    const hasCancelVerb = /\b(huy|cancel)\b/.test(norm);
 
     if (!req.expectedPathPattern) {
       if (/\b(dang nhap|login)\b/.test(norm)) {
         method = 'POST';
         path = '/auth/login';
-      } else if (/\b(huy|cancel)\b/.test(norm)) {
+      } else if (hasCancelVerb) {
+        if (hasCreateVerb) {
+          const createFields = fieldsForDomain(info.domain);
+          addDraft({
+            operationId: `post_${info.domain}_${req.code.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
+            method: 'POST',
+            path: info.pluralPath,
+            summary: `${req.code}: ${formatCleanSummary(req.title)}`,
+            description: req.description,
+            tag: req.module !== 'General' ? req.module : info.tag,
+            reqCode: req.code,
+            domain: info.domain,
+            requiresAuth: roleHints.has401,
+            has403: roleHints.has403,
+            has404: false,
+            has409,
+            fields:
+              createFields.length > 0
+                ? createFields
+                : [{ name: 'name', label: 'Name', type: 'string', required: true, minLength: 1, maxLength: 100, domains: [info.domain] }],
+            responseIdField: info.idParam,
+          });
+        }
         method = 'POST';
         path = `${info.pluralPath}/{${info.idParam}}/cancel`;
       } else if (/\b(xoa|delete|remove)\b/.test(norm)) {
@@ -1178,7 +1289,7 @@ function buildScannedDrafts(
       } else if (/\b(cap nhat|sua|update|edit|set)\b/.test(norm)) {
         method = 'PUT';
         path = `${info.pluralPath}/{${info.idParam}}`;
-      } else if (/\b(tao|them|dang ky|khoi tao|dat|ap ma|upload|record|add|create|register|place|apply)\b/.test(norm)) {
+      } else if (hasCreateVerb) {
         method = 'POST';
         path = info.pluralPath;
       } else if (/\b(chi tiet|theo ma|theo id|by id|by numeric id|by uuid|detail|retrieve an existing)\b/.test(norm)) {
@@ -1190,6 +1301,8 @@ function buildScannedDrafts(
       }
     }
 
+    const isLoginEndpoint = /\/(login|signin|authenticate)$/i.test(path);
+    const isCancelEndpoint = method === 'POST' && path.endsWith('/cancel');
     const dFields = fieldsForDomain(info.domain);
     const opBase = `${method.toLowerCase()}_${path
       .split('/')
@@ -1198,24 +1311,25 @@ function buildScannedDrafts(
 
     addDraft({
       operationId: `${opBase}_${req.code.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
-      method,
+      method: isLoginEndpoint ? 'POST' : method,
       path,
-      summary: `${req.code}: ${req.title.slice(0, 90)}`,
+      summary: `${req.code}: ${formatCleanSummary(req.title)}`,
       description: req.description,
-      tag: req.module !== 'General' ? req.module : info.tag,
+      tag: isLoginEndpoint ? 'Authentication' : req.module !== 'General' ? req.module : info.tag,
       reqCode: req.code,
-      domain: info.domain,
-      requiresAuth: roleHints.has401 && path !== '/auth/login',
-      has403: roleHints.has403,
-      has404: /\{[^}]+\}/.test(path) || (req.expectedStatuses ?? []).includes(404),
-      has409: has409 || (req.expectedStatuses ?? []).includes(409),
-      fields:
-        method === 'GET' || method === 'DELETE'
+      domain: isLoginEndpoint ? 'auth' : info.domain,
+      requiresAuth: !isLoginEndpoint && roleHints.has401,
+      has403: !isLoginEndpoint && roleHints.has403,
+      has404: !isLoginEndpoint && (/\{[^}]+\}/.test(path) || (req.expectedStatuses ?? []).includes(404)),
+      has409: !isLoginEndpoint && (has409 || isCancelEndpoint || (req.expectedStatuses ?? []).includes(409)),
+      fields: isLoginEndpoint
+        ? buildDefaultLoginFields()
+        : method === 'GET' || method === 'DELETE' || isCancelEndpoint
           ? []
           : dFields.length > 0
             ? dFields
             : [{ name: 'name', label: 'Name', type: 'string', required: true, minLength: 1, maxLength: 100, domains: [info.domain] }],
-      responseIdField: info.idParam,
+      responseIdField: isLoginEndpoint ? 'token' : info.idParam,
     });
   }
 
@@ -1240,27 +1354,7 @@ function ensureAuthLoginDraftIfProtected(drafts: ScannedEndpointDraft[]): Scanne
     has403: false,
     has404: false,
     has409: false,
-    fields: [
-      {
-        name: 'email',
-        label: 'Email',
-        type: 'string',
-        format: 'email',
-        required: true,
-        minLength: 5,
-        maxLength: 120,
-        domains: ['auth'],
-      },
-      {
-        name: 'password',
-        label: 'Password',
-        type: 'string',
-        required: true,
-        minLength: 6,
-        maxLength: 64,
-        domains: ['auth'],
-      },
-    ],
+    fields: buildDefaultLoginFields(),
     responseIdField: 'token',
   };
   return [loginDraft, ...drafts];

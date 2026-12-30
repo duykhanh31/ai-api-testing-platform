@@ -319,6 +319,43 @@ describe('ST-02: Role-Bounded QA SKILL.md Loader & ISTQB Rule Engine', () => {
     });
     assert.ok(viCacheKey.includes(':vi:'), `Expected Vietnamese language namespace in AI cache key, got ${viCacheKey}`);
     assert.match(aiViReview.summary, /bao phủ đầy đủ/);
+
+    // Anti-hallucination filter & score consistency: reject AI claims contradicting actual category counts
+    // and reflect valid advisory findings in scorePct (never 100/100 alongside unpenalized findings)
+    const filteredReview = await reviewTestSuiteWithSeniorSkill(spec, placeOrderTests, undefined, {
+      operationIds: ['placeOrder'],
+      lang: 'vi',
+      apiKeys: ['offline-key'],
+      cacheLookup: () => ({
+        responseJson: JSON.stringify({
+          summary: 'Bộ kiểm thử của placeOrder đạt chuẩn ISTQB và có 1 gợi ý nâng cao.',
+          findings: [
+            {
+              severity: 'HIGH',
+              ruleCode: 'ISTQB_BALANCE',
+              operationId: 'placeOrder',
+              message: 'Thao tác placeOrder chưa có ca kiểm thử NEGATIVE dù có trường bắt buộc.',
+              suggestion: 'Thêm test case NEGATIVE.',
+            },
+            {
+              severity: 'MEDIUM',
+              ruleCode: 'ASSERTION_DEPTH',
+              operationId: 'placeOrder',
+              message: 'Có thể bổ sung kiểm chứng giá trị cụ thể bằng JSON_PATH_EQUALS.',
+              suggestion: 'Thêm JSON_PATH_EQUALS cho trường phản hồi quan trọng.',
+            },
+          ],
+        }),
+        modelUsed: 'gemini-3.5-flash-lite',
+      }),
+    });
+    assert.ok(
+      !filteredReview.findings.some((f) => f.ruleCode === 'ISTQB_BALANCE'),
+      'Contradicted AI finding claiming zero NEGATIVE tests must be filtered out',
+    );
+    assert.equal(filteredReview.findings.length, 1);
+    assert.equal(filteredReview.findings[0].severity, 'LOW');
+    assert.equal(filteredReview.scorePct, 98, 'Score must deduct penalty after merging validated AI findings');
   });
 });
 

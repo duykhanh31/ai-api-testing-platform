@@ -71,7 +71,7 @@ const outcomes: Record<RegressionOutcome, [string, string]> = {
 };
 
 const card = 'rounded-lg border border-slate-200 bg-white p-5 space-y-4';
-const control = 'block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm';
+const control = 'mt-1 block w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm';
 const button = 'inline-flex items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50';
 const primary = 'inline-flex items-center gap-2 rounded-md bg-blue-700 px-3 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50';
 const link = 'font-medium text-blue-700 hover:underline';
@@ -185,7 +185,7 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
       <section className={card}>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <h2 className="flex items-center gap-2 font-semibold"><GitCompare className="h-4 w-4" />{t.change}</h2>
-          {forecasts.length > 0 && <label className="text-xs font-medium">
+          {forecasts.length > 0 && <label className="block min-w-0 text-xs font-medium">
             {t.history}
             <select className={control} disabled={busy} value={forecast?.id ?? ''}
               onChange={(event) => void openForecast(event.target.value)}>
@@ -205,7 +205,7 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
         ) : (
           <>
             <div className="grid gap-3 md:grid-cols-2">
-              <label className="space-y-1 text-sm font-medium">{t.baseline}
+              <label className="block min-w-0 space-y-1 text-sm font-medium">{t.baseline}
                 <select className={control} disabled={busy} value={baselineId} onChange={(event) => {
                   setBaselineId(event.target.value);
                   if (baselines.find((item) => item.id === event.target.value)?.specId === targetId) setTargetId('');
@@ -217,7 +217,7 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
                   </option>)}
                 </select>
               </label>
-              <label className="space-y-1 text-sm font-medium">{t.target}
+              <label className="block min-w-0 space-y-1 text-sm font-medium">{t.target}
                 <select className={control} disabled={busy} value={targetId}
                   onChange={(event) => { setTargetId(event.target.value); clearAnalysis(); }}>
                   <option value="">{t.choose}</option>
@@ -517,7 +517,7 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
                 <span>SKILL: {advisory.skillRoleUsed} • Risk Level: {advisory.riskLevel}</span>
               </div>
               <button type="button" onClick={() => setAdvisory(null)} className="text-slate-600 hover:underline cursor-pointer">
-                Dismiss
+                {lang === 'vi' ? 'Đóng' : 'Dismiss'}
               </button>
             </div>
             <p className="text-slate-800 font-medium">{advisory.executiveSummary}</p>

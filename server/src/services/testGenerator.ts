@@ -2635,11 +2635,7 @@ export async function reviewTestSuiteWithSeniorSkill(
     }
   }
 
-  const penalty = findings.reduce(
-    (acc, f) => acc + (f.severity === 'HIGH' ? 14 : f.severity === 'MEDIUM' ? 6 : 2),
-    0,
-  );
-  const scorePct = Math.max(0, Math.min(100, Math.round(istqbCov.overallCoveragePct * 0.6 + Math.max(0, 40 - penalty))));
+  const baselineFindingsCount = findings.length;
 
   const providers = resolveProviders(options);
   const hasAnyProvider = providers.keys.length > 0 || Boolean(providers.openAiBaseUrl);
@@ -2654,15 +2650,74 @@ export async function reviewTestSuiteWithSeniorSkill(
       const validOpIds = new Set(istqbCov.operations.map((o) => o.operationId));
       const validStableIds = new Set(enabledTests.map((t) => t.stableId));
       const langCode = isVi ? 'vi' : 'en';
+
+      const perOperationSummary = istqbCov.operations.map((o) => {
+        const opTests = enabledTests.filter((t) => t.operationId === o.operationId);
+        const categoryCounts: Record<TestCategory, number> = {
+          POSITIVE: opTests.filter((t) => t.category === 'POSITIVE').length,
+          NEGATIVE: opTests.filter((t) => t.category === 'NEGATIVE').length,
+          BOUNDARY: opTests.filter((t) => t.category === 'BOUNDARY').length,
+          STATEFUL: opTests.filter((t) => t.category === 'STATEFUL').length,
+          SECURITY: opTests.filter((t) => t.category === 'SECURITY').length,
+        };
+        const positiveTests = opTests.filter((t) => t.category === 'POSITIVE');
+        const allPositiveHaveDeepAssertions =
+          positiveTests.length > 0 &&
+          positiveTests.every((t) => t.assertions.some((a) => a.type !== 'STATUS_CODE' && a.type !== 'STATUS_IN'));
+        return {
+          operationId: o.operationId,
+          method: o.method,
+          path: o.path,
+          totalTests: opTests.length,
+          coveragePct: o.coveragePct,
+          missingRules: o.missingRules.slice(0, 5),
+          categoryCounts,
+          allPositiveHaveDeepAssertions,
+        };
+      });
+      const perOpMap = new Map(perOperationSummary.map((item) => [item.operationId, item]));
+
+      // Sample evenly across ALL operations (up to 80 total) so later operations never have tests chopped off
+      const perOpLimit = Math.max(4, Math.floor(80 / Math.max(1, istqbCov.operations.length)));
+      const sampledTests: TestCase[] = [];
+      for (const o of istqbCov.operations) {
+        const opTests = enabledTests.filter((t) => t.operationId === o.operationId);
+        const byCat = new Map<TestCategory, TestCase[]>();
+        for (const tc of opTests) {
+          const arr = byCat.get(tc.category) ?? [];
+          arr.push(tc);
+          byCat.set(tc.category, arr);
+        }
+        // Round-robin across categories so every category present for this op is visible
+        const picked: TestCase[] = [];
+        let round = 0;
+        while (picked.length < perOpLimit && picked.length < opTests.length) {
+          let addedThisRound = false;
+          for (const cat of ['POSITIVE', 'NEGATIVE', 'BOUNDARY', 'STATEFUL', 'SECURITY'] as const) {
+            const list = byCat.get(cat);
+            if (list && list[round] && picked.length < perOpLimit) {
+              picked.push(list[round]);
+              addedThisRound = true;
+            }
+          }
+          if (!addedThisRound) break;
+          round += 1;
+        }
+        sampledTests.push(...picked);
+      }
+
+      const srsGaps =
+        rtmReport?.rows.filter(
+          (r) =>
+            (r.status === 'RULE_GAP' || (!scopeSet && r.status === 'MISSING_API')) &&
+            (!scopeSet || r.operationIds.some((id) => scopeSet.has(id))),
+        ) ?? [];
+
       const digestPayload = {
         outputLanguage: isVi ? 'Vietnamese (Tiếng Việt)' : 'English',
         evaluatedScope: scopeIds ?? 'ALL_OPERATIONS',
-        istqbCoverage: istqbCov.operations.map((o) => ({
-          operationId: o.operationId,
-          coveragePct: o.coveragePct,
-          missingRules: o.missingRules.slice(0, 5),
-        })),
-        testsDigest: enabledTests.slice(0, 40).map((t) => ({
+        perOperationSummary,
+        testsDigest: sampledTests.slice(0, 80).map((t) => ({
           stableId: t.stableId,
           operationId: t.operationId,
           category: t.category,
@@ -2670,22 +2725,21 @@ export async function reviewTestSuiteWithSeniorSkill(
           assertionTypes: t.assertions.map((a) => a.type),
           requirementIds: t.requirementIds ?? [],
         })),
-        srsGaps:
-          rtmReport?.rows.filter(
-            (r) =>
-              (r.status === 'RULE_GAP' || (!scopeSet && r.status === 'MISSING_API')) &&
-              (!scopeSet || r.operationIds.some((id) => scopeSet.has(id))),
-          ) ?? [],
-        baselineFindingsCount: findings.length,
+        srsGaps,
+        baselineFindingsCount,
       };
+      const factualGuardrail =
+        'FACTUAL ACCURACY RULE: Inspect perOperationSummary.categoryCounts before claiming any operation lacks POSITIVE, NEGATIVE, BOUNDARY, STATEFUL, or SECURITY tests. NEVER report a missing category when its count in categoryCounts is greater than 0. When all operations have 100% coveragePct and srsGaps is empty, report findings: [] or only LOW-severity advisory enhancements.';
       const langGuardrails = isVi
         ? [
             'MANDATORY LANGUAGE RULE: Write "summary" and EVERY finding "message" and "suggestion" strictly in natural, concise Vietnamese (Tiếng Việt). Keep technical identifiers (operationId, stableId, ISTQB tags) intact.',
+            factualGuardrail,
             ...(scopeIds ? [`SCOPE RULE: Evaluate ONLY the selected operation(s): ${scopeIds.join(', ')}. Do NOT report missing tests for other unselected operations.`] : []),
           ]
-        : scopeIds
-          ? [`SCOPE RULE: Evaluate ONLY the selected operation(s): ${scopeIds.join(', ')}. Do NOT report missing tests for other unselected operations.`]
-          : [];
+        : [
+            factualGuardrail,
+            ...(scopeIds ? [`SCOPE RULE: Evaluate ONLY the selected operation(s): ${scopeIds.join(', ')}. Do NOT report missing tests for other unselected operations.`] : []),
+          ];
       const skillPrompt = buildSkillBoundedPrompt('qa-senior-reviewer', digestPayload, langGuardrails);
       const digestHash = crypto
         .createHash('sha256')
@@ -2719,7 +2773,7 @@ export async function reviewTestSuiteWithSeniorSkill(
         },
         {
           ...options,
-          cacheKey: `senior_review:${langCode}:${skillPrompt.skillHash}:${digestHash}`,
+          cacheKey: `senior_review_v2:${langCode}:${skillPrompt.skillHash}:${digestHash}`,
           operationHash: digestHash,
           validateResponse: (raw) => {
             const obj = raw as unknown as { summary?: unknown; findings?: unknown[] };
@@ -2734,6 +2788,38 @@ export async function reviewTestSuiteWithSeniorSkill(
         findings: QaReviewFinding[];
       };
       if (parsed.summary?.trim()) summary = parsed.summary.trim();
+
+      const isContradictedByCounts = (f: QaReviewFinding): boolean => {
+        const opStat = f.operationId ? perOpMap.get(f.operationId) : undefined;
+        if (!opStat) return false;
+        const msg = f.message || '';
+        const checks: Array<[TestCategory, RegExp]> = [
+          [
+            'NEGATIVE',
+            /(?:chưa có|thiếu|không có|no |zero |missing |lacks? ).{0,40}\b(?:negative|âm tính)\b|\b(?:negative|âm tính)\b.{0,30}(?:missing|absent|none|\b0\b|chưa có)/i,
+          ],
+          [
+            'BOUNDARY',
+            /(?:chưa có|thiếu|không có|no |zero |missing |lacks? ).{0,40}\b(?:boundary|biên|bva)\b|\b(?:boundary|bva)\b.{0,30}(?:missing|absent|none|\b0\b|chưa có)/i,
+          ],
+          [
+            'SECURITY',
+            /(?:chưa có|thiếu|không có|no |zero |missing |lacks? ).{0,40}\b(?:security|bảo mật|401)\b|\b(?:security)\b.{0,30}(?:missing|absent|none|\b0\b|chưa có)/i,
+          ],
+          [
+            'STATEFUL',
+            /(?:chưa có|thiếu|không có|no |zero |missing |lacks? ).{0,40}\b(?:stateful|trạng thái)\b|\b(?:stateful)\b.{0,30}(?:missing|absent|none|\b0\b|chưa có)/i,
+          ],
+          [
+            'POSITIVE',
+            /(?:chưa có|thiếu|không có|no |zero |missing |lacks? ).{0,40}\b(?:positive|tích cực)\b|\b(?:positive)\b.{0,30}(?:missing|absent|none|\b0\b|chưa có)/i,
+          ],
+        ];
+        return checks.some(([cat, re]) => opStat.categoryCounts[cat] > 0 && re.test(msg));
+      };
+
+      const isFullyCoveredBaseline =
+        istqbCov.overallCoveragePct === 100 && srsGaps.length === 0 && baselineFindingsCount === 0;
       const existingKeys = new Set(
         findings.map((f) => `${f.ruleCode}:${f.operationId ?? ''}:${f.testStableId ?? ''}`),
       );
@@ -2741,9 +2827,13 @@ export async function reviewTestSuiteWithSeniorSkill(
         if (f.operationId && !validOpIds.has(f.operationId)) continue;
         if (f.testStableId && !validStableIds.has(f.testStableId)) continue;
         if (!['HIGH', 'MEDIUM', 'LOW'].includes(f.severity)) continue;
-        const key = `${f.ruleCode}:${f.operationId ?? ''}:${f.testStableId ?? ''}`;
+        if (isContradictedByCounts(f)) continue;
+        const normalizedFinding: QaReviewFinding = isFullyCoveredBaseline
+          ? { ...f, severity: 'LOW' }
+          : f;
+        const key = `${normalizedFinding.ruleCode}:${normalizedFinding.operationId ?? ''}:${normalizedFinding.testStableId ?? ''}`;
         if (!existingKeys.has(key)) {
-          findings.push(f);
+          findings.push(normalizedFinding);
           existingKeys.add(key);
         }
       }
@@ -2752,6 +2842,15 @@ export async function reviewTestSuiteWithSeniorSkill(
       // Deterministic audit remains authoritative if AI provider fails
     }
   }
+
+  const penalty = findings.reduce(
+    (acc, f) => acc + (f.severity === 'HIGH' ? 14 : f.severity === 'MEDIUM' ? 6 : 2),
+    0,
+  );
+  const scorePct = Math.max(
+    0,
+    Math.min(100, Math.round(istqbCov.overallCoveragePct * 0.6 + Math.max(0, 40 - penalty))),
+  );
 
   return {
     specId: spec.id,

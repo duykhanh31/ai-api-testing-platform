@@ -378,7 +378,7 @@ export function ApiExplorer({
 
           <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
             {importMode === 'URL' && (
-              <div className="md:col-span-6">
+              <div className="md:col-span-5">
                 <label htmlFor="swagger-url" className="sr-only">Swagger URL</label>
                 <input
                   id="swagger-url"
@@ -393,7 +393,7 @@ export function ApiExplorer({
             )}
 
             {importMode === 'RAW' && (
-              <div className="md:col-span-6">
+              <div className="md:col-span-5">
                 <label htmlFor="swagger-raw" className="sr-only">Raw OpenAPI Content</label>
                 <textarea
                   id="swagger-raw"
@@ -408,7 +408,7 @@ export function ApiExplorer({
             )}
 
             {importMode === 'SRS' && (
-              <div className="md:col-span-6 space-y-1.5">
+              <div className="md:col-span-5 space-y-1.5">
                 <input
                   type="text"
                   value={srsProjectTitle}
@@ -452,7 +452,7 @@ export function ApiExplorer({
               />
             </div>
 
-            <div className="md:col-span-1">
+            <div className="md:col-span-2">
               <label htmlFor="ver-label" className="sr-only">Version Label</label>
               <input
                 id="ver-label"

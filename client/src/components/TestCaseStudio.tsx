@@ -231,7 +231,14 @@ export function TestCaseStudio({
       if (res.recipes && onRecipesChanged) {
         onRecipesChanged(res.recipes);
       }
-      setBanner(res.aiNote || `Generated ${res.testCases.length} test cases.`);
+      const localizedGenNote =
+        lang === 'vi' && res.aiNote?.startsWith('Generated & Validated via Built-in')
+          ? `Đã sinh & kiểm định ${res.testCases.length} kịch bản kiểm thử bằng Engine Quy tắc Schema + Ajv (0 token).`
+          : res.aiNote ||
+            (lang === 'vi'
+              ? `Đã sinh ${res.testCases.length} kịch bản kiểm thử.`
+              : `Generated ${res.testCases.length} test cases.`);
+      setBanner(localizedGenNote);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -247,7 +254,9 @@ export function TestCaseStudio({
       const res = await api.validateTests(activeSpec.id, true);
       onTestsChanged(res.testCases);
       setBanner(
-        `Stage 2 Ajv & DAG Validation complete: ${res.summary.validCount}/${res.summary.total} VALIDATED (${res.summary.invalidCount} invalid, ${res.summary.warningCount} warning).`,
+        lang === 'vi'
+          ? `Kiểm định Stage 2 (Ajv & DAG) hoàn tất: ${res.summary.validCount}/${res.summary.total} HỢP LỆ (${res.summary.invalidCount} lỗi, ${res.summary.warningCount} cảnh báo).`
+          : `Stage 2 Ajv & DAG Validation complete: ${res.summary.validCount}/${res.summary.total} VALIDATED (${res.summary.invalidCount} invalid, ${res.summary.warningCount} warning).`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -262,7 +271,11 @@ export function TestCaseStudio({
     try {
       const res = await api.approveTests(activeSpec.id);
       onTestsChanged(res.testCases);
-      setBanner(`Approved & locked ${res.approvedCount} validated test cases (protected from AI regeneration drift).`);
+      setBanner(
+        lang === 'vi'
+          ? `Đã duyệt & khóa ${res.approvedCount} kịch bản kiểm thử hợp lệ (bảo vệ khỏi ghi đè khi sinh lại AI).`
+          : `Approved & locked ${res.approvedCount} validated test cases (protected from AI regeneration drift).`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -581,7 +594,13 @@ export function TestCaseStudio({
                   {opScope !== 'ALL' ? ` (${opScope})` : ''} • Quality Score: {seniorReview.scorePct}/100
                 </span>
                 <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-100 border border-amber-300">
-                  {seniorReview.usedAi ? 'AI + Rule Rubric' : 'Deterministic Rubric'}
+                  {seniorReview.usedAi
+                    ? lang === 'vi'
+                      ? 'AI + Quy tắc ISTQB'
+                      : 'AI + Rule Rubric'
+                    : lang === 'vi'
+                      ? 'Quy tắc ISTQB'
+                      : 'Deterministic Rubric'}
                 </span>
               </div>
               <button
@@ -589,7 +608,7 @@ export function TestCaseStudio({
                 onClick={() => setSeniorReview(null)}
                 className="text-[11px] text-slate-600 hover:underline cursor-pointer"
               >
-                Dismiss
+                {lang === 'vi' ? 'Đóng' : 'Dismiss'}
               </button>
             </div>
             <p className="text-slate-800">{seniorReview.summary}</p>
