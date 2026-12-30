@@ -8,6 +8,10 @@ import {
   parseOpenApiSpec,
 } from '../services/openapiParser.ts';
 import {
+  scanSrsToOpenApiSpec,
+  updateOperationEndpointInSpec,
+} from '../services/srsApiScanner.ts';
+import {
   buildDependencyFootprint,
   computeIstqbObligationCoverage,
   computeOperationSchemaHash,
@@ -16,6 +20,7 @@ import {
   refineRecipesWithAi,
   reviewTestSuiteWithSeniorSkill,
   synthesizePrerequisiteRecipes,
+  toTemplatedPath,
 } from '../services/testGenerator.ts';
 import {
   listAllQaSkills,
@@ -212,6 +217,65 @@ export function createApiRouter(store: PlatformStore): Router {
 
       const { rawSpec: _omit, ...cleanSpec } = spec;
       res.json({ spec: cleanSpec, recipes });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Standalone SRS / Requirement Import -> Scans Functional Requirements & Validation Matrices into API Operations
+  router.post('/specs/import-srs', async (req, res) => {
+    try {
+      const { rawContent, title, baseUrlOverride, versionLabel } = req.body ?? {};
+      const scanned = await scanSrsToOpenApiSpec({
+        rawContent: typeof rawContent === 'string' ? rawContent : '',
+        title: typeof title === 'string' ? title : undefined,
+        baseUrlOverride: typeof baseUrlOverride === 'string' ? baseUrlOverride : undefined,
+        versionLabel: typeof versionLabel === 'string' ? versionLabel : undefined,
+        aiOptions: buildAiCallOptions(),
+      });
+      store.saveSpec(scanned.spec);
+      store.saveRecipes(scanned.recipes);
+      store.saveSrsDocument(scanned.srs, scanned.coverageReport);
+
+      const { rawSpec: _omit, ...cleanSpec } = scanned.spec;
+      res.json({
+        spec: cleanSpec,
+        recipes: scanned.recipes,
+        srs: scanned.srs,
+        scannedCount: scanned.scannedCount,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.patch('/specs/:specId/operations/:operationId', (req, res) => {
+    try {
+      const spec = store.getSpec(req.params.specId);
+      if (!spec) {
+        res.status(404).json({ error: 'Spec not found' });
+        return;
+      }
+      const nextSpec = updateOperationEndpointInSpec(spec, req.params.operationId, req.body ?? {});
+      store.saveSpec(nextSpec);
+      const freshRecipes = synthesizePrerequisiteRecipes(nextSpec);
+      store.saveRecipes(freshRecipes);
+
+      const nextOp = nextSpec.operations.find((o) => o.operationId === req.params.operationId);
+      if (nextOp) {
+        for (const tc of store.listTestCases(nextSpec.id)) {
+          if (tc.operationId === nextOp.operationId) {
+            store.upsertTestCase({
+              ...tc,
+              request: { ...tc.request, method: nextOp.method, path: toTemplatedPath(nextOp.path) },
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        }
+      }
+
+      const { rawSpec: _omit, ...cleanSpec } = nextSpec;
+      res.json({ spec: cleanSpec, recipes: freshRecipes });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

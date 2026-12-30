@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { describe, it } from 'node:test';
+import { createApp } from '../src/app.ts';
+import { PlatformStore } from '../src/db/sqlite.ts';
+import { scanSrsToOpenApiSpec } from '../src/services/srsApiScanner.ts';
+import type { SpecRecord, TestCase } from '../../shared/types.ts';
+
+const REAL_ECOMMERCE_QA_SRS_VI = `# ĐẶC TẢ YÊU CẦU PHẦN MỀM (SRS) DÀNH CHO TESTER / QA
+**Dự án:** Hệ thống Đặt hàng & Thanh toán Trực tuyến (E-Commerce Web App)
+**Phiên bản:** v1.0
+**Trạng thái:** Ready for QA
+
+---
+
+## 1. Mục tiêu & Phạm vi
+
+### 1.4 Ngoài phạm vi (Out-of-scope / Non-goals)
+* Hoàn tiền tự động qua cổng thanh toán.
+* Tích hợp đơn vị vận chuyển thứ 3 (GHN, GHTK) theo thời gian thực.
+
+---
+
+## 2. Yêu cầu chức năng (Functional Requirements)
+
+### FR-01: Quản lý Giỏ hàng (Cart Management)
+* **User Story:** Là một Customer, tôi muốn thêm/sửa/xóa sản phẩm trong giỏ hàng và xem trang \`/cart\` để chuẩn bị trước khi thanh toán.
+* **Luồng ngoại lệ:** Nếu sản phẩm hết hàng trả lỗi \`409 Conflict\`.
+
+### FR-02: Áp dụng Mã giảm giá (Voucher/Coupon)
+* **User Story:** Là một Customer, tôi muốn nhập mã giảm giá tại giỏ hàng để được giảm chi phí đơn hàng.
+* **Luồng ngoại lệ:** Mã sai hoặc hết hạn trả lỗi không hợp lệ.
+
+### FR-03: Đặt hàng & Thanh toán (Checkout & Payment)
+* **User Story:** Là một Customer, tôi muốn điền thông tin giao hàng và gọi API \`POST /orders\` để hoàn tất đơn hàng (COD hoặc VNPay callback).
+* **Luồng ngoại lệ:** 2 user cùng mua sản phẩm cuối cùng nhận lỗi \`409 Conflict\`.
+
+### FR-04: Quản lý & Hủy đơn hàng (Order Lifecycle)
+* **Sơ đồ trạng thái:** \`PENDING\` -> \`CONFIRMED\` -> \`SHIPPING\` -> \`COMPLETED\`, hoặc hủy đơn sang \`CANCELLED\`.
+* Xem chi tiết đơn hàng tại \`/orders/{id}\`, hủy đơn hàng ở trạng thái \`PENDING\`, và Admin cập nhật trạng thái đơn hàng.
+
+---
+
+## 3. Ma trận kiểm tra dữ liệu (Field Validation Matrix)
+
+| Trường (Field) | Kiểu dữ liệu | Bắt buộc | Độ dài / Giới hạn | Quy tắc & Edge Cases cần test | Thông báo lỗi |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| **Số lượng sp** | Integer | Có | \`1\` – \`99\` | Không cho nhập số 0, số âm. | Số lượng không hợp lệ. |
+| **Mã giảm giá** | String | Không | 4 – 20 ký tự | Tự động trim khoảng trắng. | Mã giảm giá không hợp lệ. |
+| **Họ tên nhận hàng** | String | Có | 2 – 100 ký tự | Chống XSS. | Vui lòng nhập họ tên. |
+| **Số điện thoại** | String (Numeric) | Có | 10 ký tự | Bắt đầu bằng \`0\`. Chỉ chứa chữ số \`0-9\`. | SĐT không hợp lệ. |
+| **Địa chỉ chi tiết** | String | Có | 10 – 255 ký tự | Cho phép chữ, số. | Địa chỉ tối thiểu 10 ký tự. |
+| **Ghi chú đơn hàng** | String | Không | 0 – 500 ký tự | Cho phép emoji. | Ghi chú tối đa 500 ký tự. |
+
+---
+
+## 4. Ma trận phân quyền (Role & Permission Matrix)
+
+| Hành động / Endpoint | Guest | Customer | Admin |
+| :--- | :---: | :---: | :---: |
+| Xem chi tiết đơn hàng của người khác | 401 Unauthorized | **403 Forbidden** | Cho phép |
+| Hủy đơn hàng ở trạng thái PENDING | 401 | Cho phép | Cho phép |
+| Cập nhật trạng thái sang SHIPPING / COMPLETED | 401 | **403 Forbidden** | Cho phép |
+`;
+
+describe('SRS-to-API Scanner: Standalone SRS Project Import & Per-API Test Generation', () => {
+  it('scans a realistic Vietnamese QA SRS (FRs + Field Validation Matrix + Role Matrix) into a standalone SpecRecord while skipping Out-of-scope', async () => {
+    const scanned = await scanSrsToOpenApiSpec({
+      rawContent: REAL_ECOMMERCE_QA_SRS_VI,
+      baseUrlOverride: 'http://localhost:4000',
+    });
+
+    assert.equal(scanned.spec.title, 'Hệ thống Đặt hàng & Thanh toán Trực tuyến (E-Commerce Web App)');
+    assert.equal(scanned.spec.versionLabel, 'v1.0');
+    assert.equal(scanned.spec.baseUrl, 'http://localhost:4000');
+    assert.ok(scanned.spec.operations.length >= 6, `Expected >= 6 scanned APIs, got ${scanned.spec.operations.length}`);
+
+    // Out-of-scope items (GHN, GHTK, auto-refund) MUST NOT be turned into API operations
+    const allPathsAndIds = scanned.spec.operations.map((o) => `${o.operationId} ${o.path} ${o.summary}`).join(' ').toLowerCase();
+    assert.ok(!allPathsAndIds.includes('ghn') && !allPathsAndIds.includes('ghtk'), 'Out-of-scope shipping integrations must be skipped');
+
+    // Must scan Cart, Coupon, Place Order (POST /orders), and Order Cancel/Detail/Status endpoints
+    const placeOrderOp = scanned.spec.operations.find(
+      (o) => o.method === 'POST' && /\/orders$/i.test(o.path),
+    );
+    assert.ok(placeOrderOp, `Expected POST /orders operation, got: ${scanned.spec.operations.map((o) => `${o.method} ${o.path}`).join(', ')}`);
+    assert.ok(placeOrderOp.hasConflict409, 'POST /orders must carry 409 Conflict from exception flow');
+    assert.ok(placeOrderOp.responseStatuses.includes('401'), 'Protected endpoints must carry 401 from Role Matrix');
+
+    // Field Validation Matrix constraints must be attached to POST /orders (recipientName 2..100, phone 10 chars, address 10..255, note max 500)
+    const nameField = placeOrderOp.bodyFields.find((f) => /name|recipient/i.test(f.name));
+    const phoneField = placeOrderOp.bodyFields.find((f) => /phone/i.test(f.name));
+    const addressField = placeOrderOp.bodyFields.find((f) => /address/i.test(f.name));
+    assert.ok(nameField && nameField.required && nameField.minLength === 2 && nameField.maxLength === 100);
+    assert.ok(phoneField && phoneField.required && phoneField.minLength === 10 && phoneField.maxLength === 10);
+    assert.ok(addressField && addressField.required && addressField.minLength === 10 && addressField.maxLength === 255);
+
+    const couponOp = scanned.spec.operations.find((o) => /coupon|voucher/i.test(`${o.operationId} ${o.path}`));
+    assert.ok(couponOp, 'Expected Coupon/Voucher API from FR-02');
+    const couponField = couponOp.bodyFields.find((f) => /coupon|code|voucher/i.test(f.name));
+    assert.ok(couponField && couponField.minLength === 4 && couponField.maxLength === 20);
+  });
+
+  it('creates an independent Spec via POST /api/specs/import-srs (leaving existing Petstore untouched), generates grouped ISTQB tests, and supports editing scanned paths', async () => {
+    const store = new PlatformStore(':memory:');
+    const server = http.createServer(createApp(store));
+    let apiUrl = '';
+    await new Promise<void>((r) =>
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') apiUrl = `http://127.0.0.1:${addr.port}`;
+        r();
+      }),
+    );
+
+    try {
+      // 1. Pre-existing Petstore spec is open in workspace
+      const petImp = await fetch(`${apiUrl}/api/specs/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rawContent: JSON.stringify({
+            openapi: '3.0.3',
+            info: { title: 'Swagger Petstore', version: '1.0.0' },
+            paths: { '/pet': { get: { operationId: 'listPets', responses: { '200': { description: 'OK' } } } } },
+          }),
+        }),
+      });
+      const { spec: petSpec } = (await petImp.json()) as { spec: SpecRecord };
+
+      // 2. Import SRS as a standalone new project -> creates a brand-new specId, leaving Petstore untouched!
+      const srsImp = await fetch(`${apiUrl}/api/specs/import-srs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rawContent: REAL_ECOMMERCE_QA_SRS_VI,
+          baseUrlOverride: 'http://localhost:4000',
+        }),
+      });
+      assert.equal(srsImp.status, 200);
+      const srsData = (await srsImp.json()) as { spec: SpecRecord; scannedCount: number };
+      assert.notEqual(srsData.spec.id, petSpec.id, 'SRS import must create its own standalone spec!');
+      assert.ok(srsData.scannedCount >= 6);
+
+      // 3. Edit a scanned operation path in Tab 1 (e.g., coupon endpoint -> POST /api/v1/coupons/apply)
+      const couponOp = srsData.spec.operations.find((o) => /coupon|voucher/i.test(`${o.operationId} ${o.path}`))!;
+      const patchOp = await fetch(
+        `${apiUrl}/api/specs/${srsData.spec.id}/operations/${encodeURIComponent(couponOp.operationId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ method: 'POST', path: '/api/v1/coupons/apply' }),
+        },
+      );
+      assert.equal(patchOp.status, 200);
+      const patchedSpec = ((await patchOp.json()) as { spec: SpecRecord }).spec;
+      assert.ok(patchedSpec.operations.some((o) => o.path === '/api/v1/coupons/apply'));
+
+      // 4. Generate ISTQB test suite directly from the SRS-scanned spec -> generates BVA/EP/Auth/409 tests per API!
+      const genRes = await fetch(`${apiUrl}/api/specs/${srsData.spec.id}/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'SCHEMA_ONLY', includeExtendedIstqb: true }),
+      });
+      assert.equal(genRes.status, 200);
+      const { testCases } = (await genRes.json()) as { testCases: TestCase[] };
+      assert.ok(testCases.length >= 25, `Expected rich ISTQB suite (>=25 cases) from scanned SRS, got ${testCases.length}`);
+      assert.ok(testCases.some((t) => t.category === 'BOUNDARY'), 'Must include BVA boundary tests from Field Validation Matrix');
+      assert.ok(testCases.some((t) => t.category === 'SECURITY'), 'Must include 401/Security tests from Role Matrix');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      store.close();
+    }
+  });
+});

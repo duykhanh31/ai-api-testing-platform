@@ -9,9 +9,10 @@ import {
   ArrowRight,
   HelpCircle,
   Plus,
-  Download,
+  Upload,
 } from 'lucide-react';
 import { api, type CleanSpec } from '../api';
+import { readUploadedRequirementFile } from '../docxReader';
 import { dict, type Lang } from '../i18n';
 import type {
   RtmCoverageStatus,
@@ -29,15 +30,6 @@ const STATUS_BADGE: Record<RtmCoverageStatus, string> = {
   UNMAPPED_API: 'bg-slate-100 text-slate-700 border-slate-300',
 };
 
-export const SRS_DOWNLOAD_EXAMPLES = [
-  { slug: 'minishop-userstories-vi', label: 'User Stories & Gherkin Tự Do Tiếng Việt (.md — Không mã REQ)' },
-  { slug: 'petstore-freeform-en', label: 'Petstore — Văn Bản "Shall" Tự Do Tiếng Anh (.txt — Không mã REQ)' },
-  { slug: 'minishop-table-vi', label: 'Bảng Yêu Cầu BA Tiếng Việt (.md)' },
-  { slug: 'petstore-ieee830', label: 'Swagger Petstore v3 — Chuẩn IEEE-830 (.md)' },
-  { slug: 'minishop-ieee830', label: 'Mini Shop V1 — Chuẩn IEEE-830 (.md)' },
-  { slug: 'commerce-v1-v2', label: 'Commerce V2.2/V2.3 — Hồi Quy (.md)' },
-] as const;
-
 interface Props {
   lang: Lang;
   activeSpec: CleanSpec;
@@ -45,7 +37,6 @@ interface Props {
   report: SrsCoverageReport | null;
   reusableSrs?: { id: string; title: string; count: number } | null;
   onSrsUpdated: (srs: SrsDocumentRecord, report: SrsCoverageReport) => void;
-  onRequestOpenInput: () => void;
   onTestsChanged?: (tests: TestCase[]) => void;
   onNavigateToStudio: (operationId?: string) => void;
 }
@@ -57,7 +48,6 @@ export function SrsMappingPanel({
   report,
   reusableSrs,
   onSrsUpdated,
-  onRequestOpenInput,
   onTestsChanged,
   onNavigateToStudio,
 }: Props) {
@@ -67,7 +57,9 @@ export function SrsMappingPanel({
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirmLowPresence, setConfirmLowPresence] = useState(false);
-  const [showExamples, setShowExamples] = useState(false);
+  const [showCompareEditor, setShowCompareEditor] = useState(!srs);
+  const [compareTitle, setCompareTitle] = useState('');
+  const [compareText, setCompareText] = useState('');
 
   // Inline 1-line Quick Business Rule Builder state
   const [ruleTargetReqId, setRuleTargetReqId] = useState<string | null>(null);
@@ -100,32 +92,100 @@ export function SrsMappingPanel({
     }
   };
 
+  const handleCompareUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErr(null);
+    try {
+      const txt = await readUploadedRequirementFile(file);
+      setCompareTitle(file.name.replace(/\.[^.]+$/, ''));
+      setCompareText(txt);
+      setShowCompareEditor(true);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : String(e2));
+    }
+  };
+
+  const handleSubmitCompareSrs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!compareText.trim()) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.importSrs(activeSpec.id, {
+        title: compareTitle.trim() || undefined,
+        rawContent: compareText,
+      });
+      onSrsUpdated(res.srs, res.coverageReport);
+      setShowCompareEditor(false);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : String(e2));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!srs || !report) {
     return (
-      <section className="bg-amber-50/70 border border-amber-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs text-amber-900">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-          <span>{t.sdlcNoSrsWarn}</span>
+      <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-slate-600">
+            {lang === 'vi'
+              ? `Nạp tài liệu SRS của "${activeSpec.title}" nếu muốn kiểm tra xem Swagger hiện tại đã code đủ API theo SRS chưa:`
+              : `Attach the SRS belonging to "${activeSpec.title}" to verify whether this Swagger covers all required business APIs:`}
+          </span>
+          <div className="flex items-center gap-2">
+            {reusableSrs && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleInheritV1}
+                className="px-2.5 py-1 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded cursor-pointer"
+              >
+                {t.sdlcInheritV1Btn} ({reusableSrs.count} REQs)
+              </button>
+            )}
+            <label className="px-2.5 py-1 text-xs font-medium border border-slate-300 hover:bg-slate-50 rounded inline-flex items-center gap-1 cursor-pointer">
+              <Upload className="w-3 h-3" />
+              <span>{t.srsUploadFile}</span>
+              <input
+                type="file"
+                accept=".md,.txt,.csv,.json,.docx"
+                onChange={handleCompareUpload}
+                className="sr-only"
+              />
+            </label>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {reusableSrs && (
+        <form onSubmit={handleSubmitCompareSrs} className="space-y-2">
+          <textarea
+            rows={4}
+            required
+            value={compareText}
+            onChange={(e) => setCompareText(e.target.value)}
+            placeholder={
+              lang === 'vi'
+                ? `Dán nội dung SRS của dự án "${activeSpec.title}" vào đây để đối chiếu...`
+                : `Paste SRS requirements belonging to "${activeSpec.title}" to compare...`
+            }
+            className="w-full p-2 text-xs font-mono border border-slate-300 rounded"
+          />
+          <div className="flex justify-end">
             <button
-              type="button"
+              type="submit"
               disabled={busy}
-              onClick={handleInheritV1}
-              className="px-2.5 py-1 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded cursor-pointer"
+              className="px-3 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded cursor-pointer"
             >
-              {t.sdlcInheritV1Btn} ({reusableSrs.count} REQs)
+              {t.srsImportBtn}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onRequestOpenInput}
-            className="px-2.5 py-1 text-xs font-semibold bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 rounded cursor-pointer"
-          >
-            + {lang === 'vi' ? 'Gắn SRS / Requirement (BA)' : 'Attach SRS / Requirements (BA)'}
-          </button>
-        </div>
+          </div>
+        </form>
+        {err && (
+          <div role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded px-3 py-2">
+            {err}
+          </div>
+        )}
       </section>
     );
   }
@@ -281,40 +341,58 @@ export function SrsMappingPanel({
           <p className="text-xs text-slate-500 mt-0.5">{t.srsSubtitle}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 relative">
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowExamples((v) => !v)}
-              className="px-2.5 py-1 text-xs text-slate-600 hover:text-slate-900 border border-slate-200 hover:bg-slate-50 rounded-md inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Download className="w-3 h-3" />
-              <span>{t.sdlcDownloadExamples}</span>
-            </button>
-            {showExamples && (
-              <div className="absolute right-0 mt-1 w-80 bg-white border border-slate-200 rounded-md shadow-lg z-20 py-1">
-                {SRS_DOWNLOAD_EXAMPLES.map((ex) => (
-                  <a
-                    key={ex.slug}
-                    href={`/api/srs-examples/${ex.slug}`}
-                    onClick={() => setShowExamples(false)}
-                    className="block px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100"
-                  >
-                    {ex.label}
-                  </a>
-                ))}
-              </div>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="px-2.5 py-1 text-xs font-medium border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer">
+            <Upload className="w-3 h-3" />
+            <span>{lang === 'vi' ? 'Đổi File SRS' : 'Replace SRS File'}</span>
+            <input
+              type="file"
+              accept=".md,.txt,.csv,.json,.docx"
+              onChange={handleCompareUpload}
+              className="sr-only"
+            />
+          </label>
           <button
             type="button"
-            onClick={onRequestOpenInput}
+            onClick={() => {
+              setCompareTitle(srs.title);
+              setCompareText(srs.rawContent);
+              setShowCompareEditor((v) => !v);
+            }}
             className="px-2.5 py-1 text-xs font-medium border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-md cursor-pointer"
           >
-            {lang === 'vi' ? 'Đổi / Nạp Lại SRS' : 'Replace / Edit SRS'}
+            {lang === 'vi' ? 'Sửa Văn Bản SRS' : 'Edit SRS Text'}
           </button>
         </div>
       </div>
+
+      {showCompareEditor && (
+        <form onSubmit={handleSubmitCompareSrs} className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-2">
+          <textarea
+            rows={4}
+            required
+            value={compareText}
+            onChange={(e) => setCompareText(e.target.value)}
+            className="w-full p-2 text-xs font-mono border border-slate-300 rounded bg-white"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCompareEditor(false)}
+              className="px-2.5 py-1 text-xs border border-slate-300 rounded bg-white cursor-pointer"
+            >
+              {t.cancel}
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-3 py-1 text-xs font-semibold bg-blue-600 text-white rounded cursor-pointer"
+            >
+              {t.srsImportBtn}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Approval Gate Warnings (0% Mismatch Block, NEEDS_REVIEW Block, <50% Partial Sprint Confirmation) */}
       {isZeroMatchBlocked && (

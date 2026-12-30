@@ -81,6 +81,35 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  importSrsAsProject: (payload: {
+    rawContent: string;
+    title?: string;
+    baseUrlOverride?: string;
+    versionLabel?: string;
+  }) =>
+    requestJson<{
+      spec: CleanSpec;
+      recipes: PrerequisiteRecipe[];
+      srs: SrsDocumentRecord;
+      scannedCount: number;
+    }>('/api/specs/import-srs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateSpecOperation: (
+    specId: string,
+    operationId: string,
+    payload: { method?: string; path?: string },
+  ) =>
+    requestJson<{ spec: CleanSpec; recipes: PrerequisiteRecipe[] }>(
+      `/api/specs/${specId}/operations/${encodeURIComponent(operationId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
   updateSpec: (specId: string, payload: { baseUrl?: string; versionLabel?: string }) =>
     requestJson<{ spec: CleanSpec }>(`/api/specs/${specId}`, {
       method: 'PATCH',
