@@ -440,8 +440,14 @@ export function App() {
             activeSpec={activeSpec}
             baselines={baselines}
             onNavigateTab={(tab) => setActiveTab(tab)}
+            onOpenSpecInStudio={(specId) => {
+              setActiveSpecId(specId);
+              void loadSpecData(specId);
+              setStudioOpFilter('ALL');
+              setActiveTab('STUDIO');
+            }}
             onSpecImported={(newSpec) => setSpecs((prev) => [newSpec, ...prev.filter((s) => s.id !== newSpec.id)])}
-            onTestChanges={() => activeSpecId ? loadSpecData(activeSpecId) : Promise.resolve()}
+            onTestChanges={() => (activeSpecId ? loadSpecData(activeSpecId) : Promise.resolve())}
           />
         )}
       </main>
