@@ -110,7 +110,7 @@ function inferFieldDomains(fieldName: string, rawRowText: string): string[] {
   return Array.from(domains);
 }
 
-export function stripOutOfScopeSections(rawText: string): string {
+function stripOutOfScopeSections(rawText: string): string {
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   const kept: string[] = [];
   let skipUntilHeadingLevel: number | null = null;
@@ -473,7 +473,6 @@ function inferPathResourceMeta(
   const operationId = `${method.toLowerCase()}_${pathSlug}`.replace(/_+/g, '_').replace(/^_|_$/g, '');
 
   const primarySeg = nonParamSegs[0] || 'items';
-  const lastSeg = nonParamSegs[nonParamSegs.length - 1] || primarySeg;
   const domain = singularizeSegment(primarySeg);
   const tag = fallbackTag?.trim() || primarySeg[0].toUpperCase() + primarySeg.slice(1);
 

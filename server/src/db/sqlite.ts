@@ -41,7 +41,7 @@ export interface StoredRegression {
   appliedPreviewId?: string;
 }
 
-export const SUPPORTED_GEMINI_MODELS = [
+const SUPPORTED_GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
@@ -49,12 +49,12 @@ export const SUPPORTED_GEMINI_MODELS = [
 
 const SUPPORTED_GEMINI_MODEL_SET = new Set<string>(SUPPORTED_GEMINI_MODELS);
 
-export function normalizeGeminiModel(model?: string): string {
+function normalizeGeminiModel(model?: string): string {
   const trimmed = model?.trim() || '';
   return SUPPORTED_GEMINI_MODEL_SET.has(trimmed) ? trimmed : 'gemini-3.5-flash-lite';
 }
 
-export function parseKeyPool(raw?: string): string[] {
+function parseKeyPool(raw?: string): string[] {
   if (!raw) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -445,10 +445,6 @@ export class PlatformStore {
     };
     this.saveSpec(updated);
     return updated;
-  }
-
-  deleteSpec(specId: string): void {
-    this.db.prepare('DELETE FROM specs WHERE id = ?').run(specId);
   }
 
   private mapSpecRow(r: Record<string, unknown>): SpecRecord {

@@ -21,7 +21,7 @@ import type {
 import { displaySpecVersion } from '../../shared/specVersion';
 
 export type CleanSpec = Omit<SpecRecord, 'rawSpec'>;
-export type AdaptationPreview = { id: string; plan: HealSuiteResult };
+type AdaptationPreview = { id: string; plan: HealSuiteResult };
 export type ForecastDetail = {
   forecast: ImpactForecast;
   comparison?: RegressionComparison;
@@ -115,9 +115,6 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-
-  deleteSpec: (specId: string) =>
-    requestJson<{ deleted: boolean }>(`/api/specs/${specId}`, { method: 'DELETE' }),
 
   listRecipes: (specId: string) =>
     requestJson<{ recipes: PrerequisiteRecipe[] }>(`/api/specs/${specId}/recipes`),
@@ -278,11 +275,6 @@ export const api = {
   getPlaywrightCode: (testId: string, format: 'readable' | 'runner' = 'readable') =>
     requestJson<{ fileName: string; format: string; code: string }>(
       `/api/tests/${testId}/playwright-code?format=${format}`,
-    ),
-
-  getOperationPlaywrightCode: (specId: string, operationId: string) =>
-    requestJson<{ fileName: string; operationId: string; testCount: number; code: string }>(
-      `/api/specs/${specId}/operations/${encodeURIComponent(operationId)}/playwright`,
     ),
 
   createTest: (specId: string, payload: Partial<TestCase>) =>

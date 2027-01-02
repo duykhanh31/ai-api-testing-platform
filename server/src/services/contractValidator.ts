@@ -44,7 +44,7 @@ const STANDARD_NON_POSITIVE_CODES = new Set([400, 401, 403, 404, 405, 409, 415, 
 /**
  * Normalizes OpenAPI 2.0/3.0/3.1 JSON Schema nodes into clean Ajv-compatible Draft-07/2020 schemas.
  */
-export function normalizeJsonSchemaForAjv(raw: unknown): Record<string, unknown> {
+function normalizeJsonSchemaForAjv(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return {};
   }

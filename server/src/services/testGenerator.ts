@@ -7,7 +7,6 @@ import type {
   DependencyFootprint,
   ExecutionStep,
   FieldConstraint,
-  HttpMethod,
   IstqbCoverageReport,
   IstqbOperationObligations,
   IstqbTechnique,
@@ -1199,7 +1198,7 @@ function canonicalizeJson(val: unknown): string {
   return JSON.stringify(val);
 }
 
-export function buildTestCaseDedupKey(
+function buildTestCaseDedupKey(
   tc: Pick<TestCase, 'operationId' | 'omitAuthHeader' | 'request' | 'assertions'>,
 ): string {
   const statusAsrt = tc.assertions.find((a) => a.type === 'STATUS_CODE' || a.type === 'STATUS_IN');

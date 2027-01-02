@@ -22,7 +22,6 @@ import type {
   OperationTouchpoint,
   OperationFieldChange,
   ParsedOperation,
-  PrerequisiteRecipe,
   SpecRecord,
   TestCase,
 } from '../../../shared/types.ts';
@@ -190,7 +189,7 @@ function diffResponseSchemas(baseOp: ParsedOperation, targetOp: ParsedOperation)
   return changes;
 }
 
-export function diffOpenApiSpecs(baseSpec: SpecRecord, targetSpec: SpecRecord): OpenApiDiffReport {
+function diffOpenApiSpecs(baseSpec: SpecRecord, targetSpec: SpecRecord): OpenApiDiffReport {
   const baseBySig = new Map(baseSpec.operations.map((o) => [`${o.method} ${o.path}`, o]));
   const targetBySig = new Map(targetSpec.operations.map((o) => [`${o.method} ${o.path}`, o]));
 

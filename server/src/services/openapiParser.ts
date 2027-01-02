@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import YAML from 'yaml';
 import type {
-  CandidateLink,
   FieldConstraint,
   HttpMethod,
   ParsedOperation,

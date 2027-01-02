@@ -123,7 +123,7 @@ ${JSON.stringify(taskPayload)}`;
   };
 }
 
-export const BUNDLED_SRS_EXAMPLES: Record<string, { fileName: string; label: string }> = {
+const BUNDLED_SRS_EXAMPLES: Record<string, { fileName: string; label: string }> = {
   'minishop-ieee830': {
     fileName: 'MiniShop_SRS_v1.md',
     label: 'MiniShop V1 — IEEE-830 Structured SRS (.md)',

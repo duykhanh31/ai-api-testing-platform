@@ -7,7 +7,7 @@ export type QaSkillRole =
   | 'qa-testcase-generator'
   | 'qa-senior-reviewer'
   | 'qa-expert-impact';
-export type TestVariant = 'V1_ORIGINAL' | 'V2_ADJUSTED';
+type TestVariant = 'V1_ORIGINAL' | 'V2_ADJUSTED';
 export type TestVerdict = 'PASS' | 'FAIL' | 'SETUP_ERROR' | 'INTENTIONAL_INCOMPATIBILITY';
 
 export interface FieldConstraint {
@@ -137,7 +137,7 @@ export type TestLifecycleStatus =
   | 'NEEDS_UPDATE'
   | 'DEPRECATED';
 
-export type ValidationSeverity = 'ERROR' | 'WARNING';
+type ValidationSeverity = 'ERROR' | 'WARNING';
 
 export interface ValidationIssue {
   code: string;

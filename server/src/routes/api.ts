@@ -24,7 +24,6 @@ import {
   toTemplatedPath,
 } from '../services/testGenerator.ts';
 import {
-  listAllQaSkills,
   loadBundledSrsExample,
   loadBundledSrsTemplate,
 } from '../services/skillLoader.ts';
@@ -99,18 +98,6 @@ export function createApiRouter(store: PlatformStore): Router {
 
   router.get('/health', (_req, res) => {
     res.json({ status: 'ok', ai: store.getAiSettings() });
-  });
-
-  router.get('/skills', (_req, res) => {
-    res.json({
-      skills: listAllQaSkills().map(({ role, name, version, description, sha256 }) => ({
-        role,
-        name,
-        version,
-        description,
-        sha256,
-      })),
-    });
   });
 
   // Zero-Cost Multi-Model / Multi-Key / Local OpenAI-Compatible AI Settings
@@ -305,11 +292,6 @@ export function createApiRouter(store: PlatformStore): Router {
     }
     const { rawSpec: _omit, ...cleanSpec } = updated;
     res.json({ spec: cleanSpec });
-  });
-
-  router.delete('/specs/:specId', (req, res) => {
-    store.deleteSpec(req.params.specId);
-    res.json({ deleted: true });
   });
 
   // 1-Click V2 Sandbox Evolution Clone for instant V1 -> V2 Regression & QA Expert testing
@@ -624,27 +606,6 @@ export function createApiRouter(store: PlatformStore): Router {
       };
       store.saveRecipes([updated]);
       res.json({ recipe: updated, probe });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.post('/specs/:specId/recipes/ai-refine', async (req, res) => {
-    try {
-      const spec = store.getSpec(req.params.specId);
-      if (!spec) {
-        res.status(404).json({ error: 'Spec not found' });
-        return;
-      }
-      const existing = store.listRecipes(spec.id);
-      const base = existing.length > 0 ? existing : synthesizePrerequisiteRecipes(spec);
-      const refined = await refineRecipesWithAi(spec, base, buildAiCallOptions());
-      const merged = refined.recipes.map((r) => {
-        const prev = existing.find((e) => e.operationId === r.operationId);
-        return prev && (prev.source === 'MANUAL' || prev.verifiedStatus === 'VERIFIED') ? prev : r;
-      });
-      store.saveRecipes(merged);
-      res.json({ recipes: merged, usedAi: refined.usedAi, note: refined.note });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

@@ -44,7 +44,7 @@ export function extractByJsonPath(payload: unknown, jsonPath: string): unknown {
   return current;
 }
 
-export function createInitialVariables(): Record<string, unknown> {
+function createInitialVariables(): Record<string, unknown> {
   const shortRun = `${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
   return {
     $runId: shortRun,
@@ -320,7 +320,7 @@ async function performHttpStep(
   }
 }
 
-export function evaluateAssertion(
+function evaluateAssertion(
   assertion: TestAssertion,
   trace: StepExecutionTrace,
 ): AssertionOutcome {
