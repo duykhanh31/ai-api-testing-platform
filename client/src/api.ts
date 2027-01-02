@@ -352,9 +352,10 @@ export const api = {
     }),
   runAdaptation: (id: string) =>
     requestJson<{ comparison: RegressionComparison }>(`/api/maintain/forecasts/${id}/run`, { method: 'POST' }),
-  getExpertImpactAdvisory: (id: string) =>
+  getExpertImpactAdvisory: (id: string, lang?: 'en' | 'vi') =>
     requestJson<{ advisory: QaExpertImpactAdvisory }>(`/api/maintain/forecasts/${id}/expert-advisory`, {
       method: 'POST',
+      body: JSON.stringify({ lang }),
     }),
 
   listBaselines: (specId?: string) =>

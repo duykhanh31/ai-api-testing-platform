@@ -3,7 +3,7 @@ import type { PlatformStore, RunInputs, StoredForecast, StoredRegression } from 
 import type {
   ChangeDetectionMetrics, ImpactForecast, ParsedOperation, QaExpertImpactAdvisory,
   RegressionComparison, RegressionComparisonRow,
-  SpecRecord, StepExecutionTrace, TestCase, TestResultRecord,
+  SpecRecord, SrsDocumentRecord, StepExecutionTrace, TestCase, TestResultRecord,
 } from '../../../shared/types.ts';
 import { validatePayloadAgainstSchema } from './contractValidator.ts';
 import { analyzeMaintenanceImpact, proposeSuiteAdaptation } from './maintenanceEngine.ts';
@@ -518,11 +518,18 @@ export function regressionHtml(forecast: ImpactForecast, comparison: RegressionC
     </main></body></html>`;
 }
 
+export interface ExpertImpactOptions extends ZeroCostAiCallOptions {
+  lang?: 'en' | 'vi';
+  baseSrs?: SrsDocumentRecord | null;
+  targetSrs?: SrsDocumentRecord | null;
+}
+
 export async function generateExpertImpactAdvisory(
   snapshot: StoredForecast,
   comparison?: RegressionComparison,
-  aiOptions: ZeroCostAiCallOptions = {},
+  aiOptions: ExpertImpactOptions = {},
 ): Promise<QaExpertImpactAdvisory> {
+  const isVi = aiOptions.lang === 'vi';
   const { analysis } = snapshot.forecast;
   const falsePositiveWarnings: string[] = [];
   const adaptationTips: Array<{ operationId: string; advice: string }> = [];
@@ -531,22 +538,31 @@ export async function generateExpertImpactAdvisory(
     for (const ch of modOp.changes) {
       if (ch.changeType === 'CONSTRAINT_CHANGED' && /\b(maximum|minimum|maxLength|minLength)\b/.test(ch.summary)) {
         falsePositiveWarnings.push(
-          `${modOp.operationId} (${ch.summary}): Static touchpoint analysis flags every test sending "${ch.field}". Tests whose concrete values remain inside the narrowed bound will still PASS at runtime (counted as safe False Positives).`,
+          isVi
+            ? `${modOp.operationId} (${ch.summary}): Phân tích tĩnh đánh dấu mọi test có gửi trường "${ch.field}". Các ca có giá trị thực nằm trong biên mới vẫn PASS khi chạy thật (tính là False Positive an toàn).`
+            : `${modOp.operationId} (${ch.summary}): Static touchpoint analysis flags every test sending "${ch.field}". Tests whose concrete values remain inside the narrowed bound will still PASS at runtime (counted as safe False Positives).`,
         );
       }
       if (ch.changeType === 'ADDED_REQUIRED') {
         const ci = analysis.changeImpacts.find((c) => c.operationId === modOp.operationId && c.field === ch.field);
-        const transitiveNote = ci && ci.setup.length > 0
-          ? ` Also update prerequisite recipe for downstream tests [${ci.setup.join(', ')}] to prevent SETUP_ERROR.`
-          : '';
+        const transitiveNote =
+          ci && ci.setup.length > 0
+            ? isVi
+              ? ` Đồng thời cập nhật bước setup dùng chung cho các test phụ thuộc [${ci.setup.join(', ')}] để tránh SETUP_ERROR.`
+              : ` Also update prerequisite recipe for downstream tests [${ci.setup.join(', ')}] to prevent SETUP_ERROR.`
+            : '';
         adaptationTips.push({
           operationId: modOp.operationId,
-          advice: `Populate newly required ${ch.location} field "${ch.field}" in V2 payloads.${transitiveNote}`,
+          advice: isVi
+            ? `Bổ sung trường ${ch.location} bắt buộc mới "${ch.field}" trong payload V2.${transitiveNote}`
+            : `Populate newly required ${ch.location} field "${ch.field}" in V2 payloads.${transitiveNote}`,
         });
       } else if (ch.location === 'status' || ch.location === 'response') {
         adaptationTips.push({
           operationId: modOp.operationId,
-          advice: `Align response assertions with updated V2 contract (${ch.summary}).`,
+          advice: isVi
+            ? `Cập nhật assertion phản hồi khớp với hợp đồng V2 mới (${ch.summary}).`
+            : `Align response assertions with updated V2 contract (${ch.summary}).`,
         });
       }
     }
@@ -555,15 +571,82 @@ export async function generateExpertImpactAdvisory(
   for (const added of analysis.diff.addedOperations) {
     adaptationTips.push({
       operationId: added.operationId,
-      advice: `Generate and run new ISTQB contract tests for newly added endpoint ${added.method} ${added.path}.`,
+      advice: isVi
+        ? `Sinh mới và chạy bộ test hợp đồng ISTQB cho endpoint mới thêm ${added.method} ${added.path}.`
+        : `Generate and run new ISTQB contract tests for newly added endpoint ${added.method} ${added.path}.`,
     });
   }
+
+  // Correlate SRS Requirement Impact (both API changes impacting V1 SRS requirements and V1->V2 SRS delta)
+  const changedOpIds = new Set<string>([
+    ...analysis.diff.modifiedOperations.map((m) => m.baseOperationId ?? m.operationId),
+    ...analysis.diff.modifiedOperations.map((m) => m.operationId),
+    ...analysis.diff.removedOperations.map((r) => r.operationId),
+  ]);
+  const changedPaths = new Set<string>([
+    ...analysis.diff.modifiedOperations.map((m) => m.path.toLowerCase()),
+    ...analysis.diff.removedOperations.map((r) => r.path.toLowerCase()),
+  ]);
+
+  const affectedBaseRequirements: Array<{ code: string; title: string; operationId: string }> = [];
+  for (const req of aiOptions.baseSrs?.requirements ?? []) {
+    const matchedManual = (req.manualOperationIds ?? []).find((id) => changedOpIds.has(id));
+    const matchedPathOp =
+      !matchedManual && req.expectedPathPattern && changedPaths.has(req.expectedPathPattern.toLowerCase())
+        ? analysis.diff.modifiedOperations.find((m) => m.path.toLowerCase() === req.expectedPathPattern!.toLowerCase())?.operationId ??
+          analysis.diff.removedOperations.find((r) => r.path.toLowerCase() === req.expectedPathPattern!.toLowerCase())?.operationId
+        : undefined;
+    const matchedOp = matchedManual ?? matchedPathOp;
+    if (matchedOp) {
+      affectedBaseRequirements.push({ code: req.code, title: req.title, operationId: matchedOp });
+      adaptationTips.push({
+        operationId: `SRS:${req.code}`,
+        advice: isVi
+          ? `Yêu cầu nghiệp vụ "${req.title}" liên kết với API ${matchedOp} bị ảnh hưởng bởi thay đổi V1→V2 — cần kiểm chứng lại rule và chạy lại test liên kết.`
+          : `Business requirement "${req.title}" mapped to ${matchedOp} is impacted by V1→V2 contract changes — re-verify its rules and linked tests.`,
+      });
+    }
+  }
+
+  const addedV2Requirements: Array<{ code: string; title: string }> = [];
+  const modifiedV2Requirements: Array<{ code: string; title: string }> = [];
+  if (aiOptions.baseSrs && aiOptions.targetSrs) {
+    const baseReqByCode = new Map(aiOptions.baseSrs.requirements.map((r) => [r.code, r]));
+    for (const v2Req of aiOptions.targetSrs.requirements) {
+      const prev = baseReqByCode.get(v2Req.code);
+      if (!prev) {
+        addedV2Requirements.push({ code: v2Req.code, title: v2Req.title });
+        adaptationTips.push({
+          operationId: `SRS:${v2Req.code}`,
+          advice: isVi
+            ? `Yêu cầu SRS mới ở V2 ("${v2Req.title}") — cần bổ sung test case ISTQB mới để phủ quy tắc nghiệp vụ này.`
+            : `New V2 SRS requirement ("${v2Req.title}") — add dedicated ISTQB test cases covering this new rule.`,
+        });
+      } else if (
+        prev.description.trim() !== v2Req.description.trim() ||
+        prev.businessRules.join('|') !== v2Req.businessRules.join('|')
+      ) {
+        modifiedV2Requirements.push({ code: v2Req.code, title: v2Req.title });
+        adaptationTips.push({
+          operationId: `SRS:${v2Req.code}`,
+          advice: isVi
+            ? `Quy tắc nghiệp vụ của ${v2Req.code} ("${v2Req.title}") đã thay đổi giữa SRS V1→V2 — cần rà soát và cập nhật assertion tương ứng.`
+            : `Business rules for ${v2Req.code} ("${v2Req.title}") changed between SRS V1→V2 — review and update corresponding assertions.`,
+        });
+      }
+    }
+  }
+
+  const totalSrsImpacted =
+    affectedBaseRequirements.length + addedV2Requirements.length + modifiedV2Requirements.length;
 
   if (comparison) {
     for (const row of comparison.rows) {
       if (row.forecastImpact && row.observedImpact === false) {
         falsePositiveWarnings.push(
-          `Test "${row.stableId}" was forecast as impacted by a field constraint update, yet passed on V2 probe because its concrete payload remained valid under V2.`,
+          isVi
+            ? `Ca "${row.stableId}" được dự báo chịu tác động do đổi ràng buộc trường, nhưng vẫn PASS khi chạy probe V2 vì payload cụ thể vẫn nằm trong ngưỡng V2.`
+            : `Test "${row.stableId}" was forecast as impacted by a field constraint update, yet passed on V2 probe because its concrete payload remained valid under V2.`,
         );
       }
     }
@@ -571,31 +654,53 @@ export async function generateExpertImpactAdvisory(
 
   if (falsePositiveWarnings.length === 0) {
     falsePositiveWarnings.push(
-      'No tightened-bound False Positive traps detected in the current contract diff.',
+      isVi
+        ? 'Không phát hiện bẫy False Positive do thu hẹp biên trong diff hợp đồng hiện tại.'
+        : 'No tightened-bound False Positive traps detected in the current contract diff.',
     );
   }
 
   const riskLevel: QaExpertImpactAdvisory['riskLevel'] =
     analysis.diff.breakingCount >= 3 || analysis.summary.transitiveSetupImpact > 0
       ? 'HIGH'
-      : analysis.diff.breakingCount > 0
+      : analysis.diff.breakingCount > 0 || totalSrsImpacted > 0
         ? 'MEDIUM'
         : 'LOW';
 
-  let executiveSummary = `Deterministic QA Expert Assessment: ${analysis.diff.breakingCount} breaking change(s), ${analysis.summary.directImpact} direct test impact(s), and ${analysis.summary.transitiveSetupImpact} transitive setup impact(s).`;
+  const srsSummaryClause =
+    totalSrsImpacted > 0
+      ? isVi
+        ? ` và ${totalSrsImpacted} yêu cầu SRS bị ảnh hưởng/thay đổi`
+        : ` and ${totalSrsImpacted} impacted/changed SRS requirement(s)`
+      : '';
+  let executiveSummary = isVi
+    ? `Đánh giá Chuyên gia QA: Phát hiện ${analysis.diff.breakingCount} thay đổi phá vỡ hợp đồng (breaking), ${analysis.summary.directImpact} test ảnh hưởng trực tiếp, ${analysis.summary.transitiveSetupImpact} test ảnh hưởng gián tiếp qua setup${srsSummaryClause}.`
+    : `Deterministic QA Expert Assessment: ${analysis.diff.breakingCount} breaking change(s), ${analysis.summary.directImpact} direct test impact(s), and ${analysis.summary.transitiveSetupImpact} transitive setup impact(s)${srsSummaryClause}.`;
   let usedAi = false;
 
   const hasAi = (aiOptions.apiKeys && aiOptions.apiKeys.length > 0) || Boolean(aiOptions.openAiBaseUrl);
   if (hasAi) {
     try {
+      const langCode = isVi ? 'vi' : 'en';
+      const srsImpact =
+        totalSrsImpacted > 0
+          ? { affectedBaseRequirements, addedV2Requirements, modifiedV2Requirements }
+          : undefined;
       const payload = {
+        outputLanguage: isVi ? 'Vietnamese (Tiếng Việt)' : 'English',
         diff: analysis.diff,
         impactSummary: analysis.summary,
         accuracy: comparison?.accuracy,
         changeMetrics: comparison?.changeMetrics,
+        ...(srsImpact ? { srsImpact } : {}),
       };
-      const skillPrompt = buildSkillBoundedPrompt('qa-expert-impact', payload);
-      const digestHash = hash([skillPrompt.skillHash, payload]).slice(0, 16);
+      const guardrails = isVi
+        ? [
+            'MANDATORY LANGUAGE RULE: Write "executiveSummary", EVERY string in "falsePositiveWarnings", and EVERY "advice" in "adaptationTips" strictly in natural, concise Vietnamese (Tiếng Việt). Keep technical identifiers (operationId, stableId, REQ-*, SRS:*) intact.',
+          ]
+        : [];
+      const skillPrompt = buildSkillBoundedPrompt('qa-expert-impact', payload, guardrails);
+      const digestHash = hash([skillPrompt.skillHash, langCode, payload]).slice(0, 16);
       const aiRes = await runZeroCostAiStructuredJson(
         skillPrompt.prompt,
         {
@@ -620,7 +725,7 @@ export async function generateExpertImpactAdvisory(
         },
         {
           ...aiOptions,
-          cacheKey: `expert_impact:${skillPrompt.skillHash}:${digestHash}`,
+          cacheKey: `expert_impact:${langCode}:${skillPrompt.skillHash}:${digestHash}`,
           operationHash: digestHash,
           validateResponse: (raw) => {
             const obj = raw as unknown as { executiveSummary?: unknown; falsePositiveWarnings?: unknown[] };
@@ -649,9 +754,14 @@ export async function generateExpertImpactAdvisory(
           ...analysis.diff.modifiedOperations.map((m) => m.operationId),
           ...analysis.diff.addedOperations.map((a) => a.operationId),
           ...analysis.diff.removedOperations.map((r) => r.operationId),
+          ...affectedBaseRequirements.map((r) => `SRS:${r.code}`),
+          ...addedV2Requirements.map((r) => `SRS:${r.code}`),
+          ...modifiedV2Requirements.map((r) => `SRS:${r.code}`),
         ]);
         adaptationTips.push(
-          ...parsed.adaptationTips.filter((tip) => tip && typeof tip.advice === 'string' && validOpIds.has(tip.operationId)),
+          ...parsed.adaptationTips.filter(
+            (tip) => tip && typeof tip.advice === 'string' && validOpIds.has(tip.operationId),
+          ),
         );
       }
       usedAi = true;

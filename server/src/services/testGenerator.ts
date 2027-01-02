@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
-import { validateSuiteContracts } from './contractValidator.ts';
+import { validateSuiteContracts, validateTestCaseContract } from './contractValidator.ts';
 import { buildSkillBoundedPrompt } from './skillLoader.ts';
 import type {
   AiProvider,
@@ -1187,6 +1187,35 @@ function sanitizeSetupSteps(
   });
 }
 
+function canonicalizeJson(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (Array.isArray(val)) return `[${val.map(canonicalizeJson).join(',')}]`;
+  if (typeof val === 'object') {
+    const entries = Object.entries(val as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(val);
+}
+
+export function buildTestCaseDedupKey(
+  tc: Pick<TestCase, 'operationId' | 'omitAuthHeader' | 'request' | 'assertions'>,
+): string {
+  const statusAsrt = tc.assertions.find((a) => a.type === 'STATUS_CODE' || a.type === 'STATUS_IN');
+  const statusSig = statusAsrt ? canonicalizeJson(statusAsrt.expected) : 'ANY';
+  const normPath = tc.request.path.trim().replace(/\/+$/, '') || '/';
+  return [
+    tc.operationId,
+    tc.request.method.toUpperCase(),
+    normPath,
+    canonicalizeJson(tc.request.query ?? {}),
+    canonicalizeJson(tc.request.body ?? null),
+    tc.omitAuthHeader ? 'NO_AUTH' : 'AUTH',
+    statusSig,
+  ].join('|');
+}
+
 export interface SchemaGenerationOptions {
   includeExtendedIstqb?: boolean;
   operationIds?: string[];
@@ -2194,6 +2223,7 @@ export interface HybridGenerationOptions extends ZeroCostAiCallOptions {
   operationIds?: string[];
   includeExtendedIstqb?: boolean;
   srsRequirements?: SrsRequirement[];
+  deduplicateAgainstSchema?: boolean;
 }
 
 export async function generateHybridTestSuite(
@@ -2367,17 +2397,16 @@ export async function generateHybridTestSuite(
     const opMap = new Map(spec.operations.map((o) => [o.operationId, o]));
     const now = new Date().toISOString();
     const merged = [...schemaTests];
+    const seenDedupKeys = new Set<string>(
+      options.deduplicateAgainstSchema ? schemaTests.map(buildTestCaseDedupKey) : [],
+    );
+    let deduplicatedCount = 0;
 
     for (const item of parsedAi) {
       const op = opMap.get(item.operationId);
       if (!op) continue;
       const recipe = recipeMap.get(op.operationId);
       const cat = item.category;
-
-      const existingCount = merged.filter(
-        (t) => t.operationId === op.operationId && t.category === cat,
-      ).length;
-      const stableId = `TC-${op.operationId}-${CAT_SHORT[cat]}-${String(existingCount + 1).padStart(3, '0')}`;
 
       const parsedBody: unknown = item.bodyJson ? JSON.parse(item.bodyJson) : buildValidBody(op);
 
@@ -2477,6 +2506,18 @@ export async function generateHybridTestSuite(
         source: (mode === 'HYBRID' ? 'HYBRID' : 'AI') as TestCase['source'],
       };
 
+      const dedupKey = buildTestCaseDedupKey(partial);
+      if (seenDedupKeys.has(dedupKey)) {
+        deduplicatedCount += 1;
+        continue;
+      }
+      seenDedupKeys.add(dedupKey);
+
+      const existingCount = merged.filter(
+        (t) => t.operationId === op.operationId && t.category === cat,
+      ).length;
+      const stableId = `TC-${op.operationId}-${CAT_SHORT[cat]}-${String(existingCount + 1).padStart(3, '0')}`;
+
       merged.push({
         ...partial,
         id: `tc_${crypto.randomUUID().slice(0, 10)}`,
@@ -2508,6 +2549,7 @@ export async function generateHybridTestSuite(
       `Generated ${schemaTests.length} schema tests + ${aiCount} validated AI tests.`,
       sources.length ? `Responses: ${sources.join(', ')}.` : '',
       failedOperationIds.length ? `Failed operations: ${failedOperationIds.join(', ')}.` : '',
+      deduplicatedCount ? `Deduplicated ${deduplicatedCount} duplicate AI test(s).` : '',
       skipped ? `Rejected ${skipped} invalid AI tests.` : '',
     ];
     return { testCases, usedAi: aiCount > 0, aiNote: details.filter(Boolean).join(' '), failedOperationIds };
@@ -2578,7 +2620,66 @@ export async function reviewTestSuiteWithSeniorSkill(
     }
   }
 
+  const recipes = synthesizePrerequisiteRecipes(spec);
+  const recipeMap = new Map(recipes.map((r) => [r.operationId, r]));
+  const seenSuiteKeys = new Map<string, TestCase>();
+
   for (const tc of enabledTests) {
+    // Stage 2 Ajv & DAG contract check integrated directly into QA Senior Review
+    const { report: ajvReport } = validateTestCaseContract(
+      tc,
+      spec,
+      recipeMap.get(tc.operationId),
+      { autoFix: false, attachSchemaAssertions: false },
+    );
+    if (!ajvReport.valid) {
+      const errSummary = ajvReport.issues
+        .filter((i) => i.severity === 'ERROR')
+        .map((i) => i.message)
+        .slice(0, 2)
+        .join('; ');
+      findings.push({
+        severity: 'HIGH',
+        ruleCode: 'AJV-CONTRACT-INVALID',
+        operationId: tc.operationId,
+        testStableId: tc.stableId,
+        message: isVi
+          ? `${tc.stableId} không đạt kiểm định hợp đồng Ajv/DAG: ${errSummary}`
+          : `${tc.stableId} failed Stage 2 Ajv/DAG contract validation: ${errSummary}`,
+        suggestion: isVi
+          ? 'Bấm "Kiểm Định & Tự Sửa" để đồng bộ theo OpenAPI Schema hoặc chỉnh lại payload / mã HTTP kỳ vọng.'
+          : 'Run Stage 2 Validate & Auto-Fix or fix the invalid request payload / expected HTTP status.',
+      });
+    }
+
+    // Duplicate test case check (same request signature + expected status)
+    const dedupKey = buildTestCaseDedupKey(tc);
+    const firstSeen = seenSuiteKeys.get(dedupKey);
+    if (firstSeen) {
+      const bothDistinctSchemaRules =
+        firstSeen.source === 'SCHEMA' &&
+        tc.source === 'SCHEMA' &&
+        Boolean(firstSeen.istqbRuleId) &&
+        Boolean(tc.istqbRuleId) &&
+        firstSeen.istqbRuleId !== tc.istqbRuleId;
+      if (!bothDistinctSchemaRules) {
+        findings.push({
+          severity: 'MEDIUM',
+          ruleCode: 'ISTQB-DUPLICATE-CASE',
+          operationId: tc.operationId,
+          testStableId: tc.stableId,
+          message: isVi
+            ? `${tc.stableId} bị trùng lặp kịch bản request và mã HTTP kỳ vọng với ${firstSeen.stableId}.`
+            : `${tc.stableId} duplicates the exact request and expected HTTP status of ${firstSeen.stableId}.`,
+          suggestion: isVi
+            ? `Xóa bài test trùng ${tc.stableId} hoặc thay đổi phân vùng dữ liệu đầu vào / điều kiện kiểm chứng.`
+            : `Delete duplicate case ${tc.stableId} or vary its input partition / response assertions.`,
+        });
+      }
+    } else {
+      seenSuiteKeys.set(dedupKey, tc);
+    }
+
     if (tc.category === 'POSITIVE') {
       const hasDeepAssertion = tc.assertions.some(
         (a) => a.type !== 'STATUS_CODE' && a.type !== 'STATUS_IN',

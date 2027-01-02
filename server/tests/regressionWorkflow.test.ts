@@ -232,6 +232,18 @@ test('Locks a snapshot, verifies five contract changes and compares actual Playw
 
     // Verify 4-sheet Excel export includes Sheet 4 (SRS & RTM) when SRS is attached
     await jsonApi(source + '/srs', { template: 'commerce' });
+    const { advisory: viSrsAdvisory } = await jsonApi<{ advisory: QaExpertImpactAdvisory }>(
+      path + '/expert-advisory',
+      { lang: 'vi' },
+    );
+    assert.equal(viSrsAdvisory.skillRoleUsed, 'qa-expert-impact');
+    assert.match(viSrsAdvisory.executiveSummary, /Đánh giá Chuyên gia QA/);
+    assert.match(viSrsAdvisory.executiveSummary, /yêu cầu SRS/);
+    assert.ok(
+      viSrsAdvisory.adaptationTips.some((tip) => tip.operationId.startsWith('SRS:')),
+      `Expected SRS requirement impact tip in QA Expert advisory, got: ${JSON.stringify(viSrsAdvisory.adaptationTips)}`,
+    );
+
     const xlsxRes = await fetch(platform.url + '/api/runs/' + run.id + '/export/xlsx?lang=vi');
     assert.equal(xlsxRes.status, 200);
     const xlsxBuf = Buffer.from(await xlsxRes.arrayBuffer());

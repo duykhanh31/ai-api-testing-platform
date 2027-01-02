@@ -121,6 +121,10 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
     if (!baselineId && baselines.length === 1) setBaselineId(baselines[0].id);
   }, [baselineId, baselines]);
 
+  useEffect(() => {
+    setAdvisory(null);
+  }, [lang]);
+
   const withAction = async (action: () => Promise<void>) => {
     setBusy(true);
     setError('');
@@ -392,7 +396,7 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
                 type="button"
                 disabled={busy}
                 onClick={() => void withAction(async () => {
-                  const res = await api.getExpertImpactAdvisory(forecast.id);
+                  const res = await api.getExpertImpactAdvisory(forecast.id, lang);
                   setAdvisory(res.advisory);
                 })}
                 className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold rounded-md inline-flex items-center gap-1.5 cursor-pointer"
@@ -514,7 +518,9 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-indigo-950 flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-indigo-700" />
-                <span>SKILL: {advisory.skillRoleUsed} • Risk Level: {advisory.riskLevel}</span>
+                <span>
+                  SKILL: {advisory.skillRoleUsed} • {lang === 'vi' ? 'Mức độ rủi ro' : 'Risk Level'}: {advisory.riskLevel}
+                </span>
               </div>
               <button type="button" onClick={() => setAdvisory(null)} className="text-slate-600 hover:underline cursor-pointer">
                 {lang === 'vi' ? 'Đóng' : 'Dismiss'}
@@ -523,13 +529,21 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
             <p className="text-slate-800 font-medium">{advisory.executiveSummary}</p>
             <div className="grid gap-2 md:grid-cols-2">
               <div className="bg-white border border-indigo-100 rounded p-2.5 space-y-1">
-                <div className="font-semibold text-amber-900">False Positive & Bound-Tightening Insights:</div>
+                <div className="font-semibold text-amber-900">
+                  {lang === 'vi'
+                    ? 'Phân tích False Positive & Thu hẹp biên:'
+                    : 'False Positive & Bound-Tightening Insights:'}
+                </div>
                 <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-700">
                   {advisory.falsePositiveWarnings.map((w, i) => <li key={i}>{w}</li>)}
                 </ul>
               </div>
               <div className="bg-white border border-indigo-100 rounded p-2.5 space-y-1">
-                <div className="font-semibold text-indigo-900">V2 Adaptation Recommendations:</div>
+                <div className="font-semibold text-indigo-900">
+                  {lang === 'vi'
+                    ? 'Khuyến nghị thích ứng V2 & Yêu cầu SRS:'
+                    : 'V2 Adaptation Recommendations:'}
+                </div>
                 <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-700">
                   {advisory.adaptationTips.map((tip, i) => (
                     <li key={i}><code>{tip.operationId}</code>: {tip.advice}</li>

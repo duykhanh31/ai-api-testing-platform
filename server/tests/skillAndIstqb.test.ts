@@ -357,5 +357,87 @@ describe('ST-02: Role-Bounded QA SKILL.md Loader & ISTQB Rule Engine', () => {
     assert.equal(filteredReview.findings[0].severity, 'LOW');
     assert.equal(filteredReview.scorePct, 98, 'Score must deduct penalty after merging validated AI findings');
   });
+
+  it('deduplicates redundant AI tests against schema cases (DK-01) and flags duplicate + Ajv-invalid cases in QA Senior Review (DK-03)', async () => {
+    const spec = parseOpenApiSpec(ISTQB_SAMPLE_SPEC, { baseUrlOverride: 'http://localhost:3001' });
+    const recipes = synthesizePrerequisiteRecipes(spec);
+    const baseSchema = generateSchemaTestCases(spec, recipes, ['placeOrder'], { includeExtendedIstqb: false });
+    const schemaPos = baseSchema.find((t) => t.category === 'POSITIVE')!;
+
+    // DK-01: AI returns 1 exact duplicate of schemaPos + 1 distinct valid BOUNDARY test
+    const dedupRes = await generateHybridTestSuite(spec, recipes, {
+      operationIds: ['placeOrder'],
+      deduplicateAgainstSchema: true,
+      apiKeys: ['offline-key'],
+      cacheLookup: () => ({
+        responseJson: JSON.stringify([
+          {
+            operationId: 'placeOrder',
+            title: 'Duplicate happy path order',
+            description: 'Exact duplicate of schema positive test',
+            category: 'POSITIVE',
+            istqbTechnique: 'EP',
+            bodyJson: JSON.stringify(schemaPos.request.body),
+            expectedStatus: 201,
+          },
+          {
+            operationId: 'placeOrder',
+            title: 'Distinct mobile max quantity order',
+            description: 'Unique semantic boundary scenario',
+            category: 'BOUNDARY',
+            istqbTechnique: 'BVA',
+            bodyJson: JSON.stringify({
+              ...(schemaPos.request.body as Record<string, unknown>),
+              channel: 'MOBILE',
+              quantity: 10,
+            }),
+            expectedStatus: 201,
+          },
+        ]),
+        modelUsed: 'gemini-3.5-flash-lite',
+      }),
+    });
+    const keptAi = dedupRes.testCases.filter((t) => t.source === 'HYBRID');
+    assert.equal(keptAi.length, 1, `Expected duplicate AI test to be dropped, kept: ${keptAi.map((t) => t.title).join(', ')}`);
+    assert.match(dedupRes.aiNote || '', /Deduplicated 1 duplicate AI test/);
+
+    // DK-03: QA Senior Review catches both duplicate manual case and Ajv/status contract violation in Vietnamese
+    const fullPlaceOrder = generateSchemaTestCases(spec, recipes, ['placeOrder'], { includeExtendedIstqb: true });
+    const dupManual = {
+      ...fullPlaceOrder[0],
+      id: 'tc_manual_dup',
+      stableId: 'TC-placeOrder-POS-901',
+      source: 'MANUAL' as const,
+      istqbRuleId: undefined,
+    };
+    const invalidManual = {
+      ...fullPlaceOrder[0],
+      id: 'tc_manual_bad_ajv',
+      stableId: 'TC-placeOrder-POS-902',
+      source: 'MANUAL' as const,
+      istqbRuleId: undefined,
+      request: {
+        ...fullPlaceOrder[0].request,
+        body: { quantity: 'not-an-integer' },
+      },
+      assertions: [{ id: 'bad_status', type: 'STATUS_CODE' as const, expected: 299, description: 'Invalid status' }],
+    };
+
+    const review = await reviewTestSuiteWithSeniorSkill(
+      spec,
+      [...fullPlaceOrder, dupManual, invalidManual],
+      undefined,
+      { operationIds: ['placeOrder'], lang: 'vi' },
+    );
+    const dupFinding = review.findings.find((f) => f.ruleCode === 'ISTQB-DUPLICATE-CASE');
+    const ajvFinding = review.findings.find((f) => f.ruleCode === 'AJV-CONTRACT-INVALID');
+    assert.ok(dupFinding, `Expected ISTQB-DUPLICATE-CASE finding, got: ${JSON.stringify(review.findings)}`);
+    assert.equal(dupFinding.testStableId, 'TC-placeOrder-POS-901');
+    assert.match(dupFinding.message, /trùng lặp/);
+    assert.ok(ajvFinding, `Expected AJV-CONTRACT-INVALID finding, got: ${JSON.stringify(review.findings)}`);
+    assert.equal(ajvFinding.testStableId, 'TC-placeOrder-POS-902');
+    assert.match(ajvFinding.message, /Ajv\/DAG/);
+    assert.ok(review.scorePct < 100);
+  });
 });
 

@@ -234,10 +234,15 @@ export function TestCaseStudio({
       const localizedGenNote =
         lang === 'vi' && res.aiNote?.startsWith('Generated & Validated via Built-in')
           ? `Đã sinh & kiểm định ${res.testCases.length} kịch bản kiểm thử bằng Engine Quy tắc Schema + Ajv (0 token).`
-          : res.aiNote ||
-            (lang === 'vi'
-              ? `Đã sinh ${res.testCases.length} kịch bản kiểm thử.`
-              : `Generated ${res.testCases.length} test cases.`);
+          : lang === 'vi' && res.aiNote
+            ? res.aiNote.replace(
+                /Deduplicated (\d+) duplicate AI test\(s\)\./g,
+                'Đã loại bỏ $1 kịch bản AI trùng lặp.',
+              )
+            : res.aiNote ||
+              (lang === 'vi'
+                ? `Đã sinh ${res.testCases.length} kịch bản kiểm thử.`
+                : `Generated ${res.testCases.length} test cases.`);
       setBanner(localizedGenNote);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

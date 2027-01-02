@@ -786,6 +786,7 @@ export function createApiRouter(store: PlatformStore): Router {
             operationIds: candidateOpsForAi,
             includeExtendedIstqb: extIstqb,
             srsRequirements: latestSrs?.requirements,
+            deduplicateAgainstSchema: req.body?.deduplicate !== false,
           });
           newAiTests = aiRes.testCases.filter((t) => t.source === 'AI' || t.source === 'HYBRID');
           usedAi = aiRes.usedAi;
@@ -812,6 +813,7 @@ export function createApiRouter(store: PlatformStore): Router {
         operationIds: targetOpIds,
         includeExtendedIstqb: extIstqb,
         srsRequirements: latestSrs?.requirements,
+        deduplicateAgainstSchema: req.body?.deduplicate !== false,
       });
 
       const failed = new Set(result.failedOperationIds);
@@ -1358,10 +1360,18 @@ export function createApiRouter(store: PlatformStore): Router {
     try {
       const snapshot = forecastFor(req);
       const state = store.getRegression(snapshot.forecast.id);
+      const lang = req.body?.lang === 'vi' ? 'vi' : 'en';
+      const baseSrs = store.getSrsBundleForSpec(snapshot.forecast.baseSpecId)?.srs ?? null;
+      const targetSrs = store.getSrsBundleForSpec(snapshot.forecast.targetSpecId)?.srs ?? null;
       const advisory = await generateExpertImpactAdvisory(
         snapshot,
         state?.comparison,
-        buildAiCallOptions(),
+        {
+          ...buildAiCallOptions(),
+          lang,
+          baseSrs,
+          targetSrs,
+        },
       );
       res.json({ advisory });
     } catch (error) {
