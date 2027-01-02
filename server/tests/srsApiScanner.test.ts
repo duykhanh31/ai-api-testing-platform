@@ -521,4 +521,142 @@ describe('SRS-to-API Scanner: Standalone SRS Project Import & Per-API Test Gener
       store.close();
     }
   });
+
+  it('clones any V1 SRS spec into a live V2 Sandbox with breaking/bound/new-endpoint changes and completes the full 4-step Playwright V1->V2 regression workflow', async () => {
+    const V1_SRS = `# Software Requirements Specification (SRS)
+## Parcel Delivery API
+**Version:** 1.0
+
+## 3. Functional Requirements (REST API)
+### 3.1 Parcels
+- **REQ-PRC-01:** \`POST /api/v1/parcels\` — Public endpoint. Create a parcel with \`recipient\` (string, 2..60 chars, required) and \`weightKg\` (integer, min 1, max 30, required). Return \`201 Created\`, \`422\` if invalid.
+- **REQ-PRC-02:** \`GET /api/v1/parcels\` — Public endpoint accepting query param \`limit\` (integer, min 1, max 50). Return \`200 OK\`.
+`;
+
+    const store = new PlatformStore(':memory:');
+    const server = http.createServer(createApp(store));
+    let apiUrl = '';
+    await new Promise<void>((r) =>
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') apiUrl = `http://127.0.0.1:${addr.port}`;
+        r();
+      }),
+    );
+
+    try {
+      // 1. Import V1 SRS on Sandbox, generate tests, run V1 100% PASS, and lock V1 Baseline
+      const impV1 = await fetch(`${apiUrl}/api/specs/import-srs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rawContent: V1_SRS }),
+      });
+      assert.equal(impV1.status, 200);
+      const { spec: v1Spec } = (await impV1.json()) as { spec: SpecRecord };
+
+      await fetch(`${apiUrl}/api/specs/${v1Spec.id}/tests/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'SCHEMA_ONLY', includeExtendedIstqb: true }),
+      });
+      const v1RunRes = await fetch(`${apiUrl}/api/specs/${v1Spec.id}/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engine: 'PLAYWRIGHT' }),
+      });
+      const v1Run = (await v1RunRes.json()) as { run: { id: string; passed: number; total: number } };
+      assert.equal(v1Run.run.passed, v1Run.run.total);
+
+      const blRes = await fetch(`${apiUrl}/api/baselines`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ specId: v1Spec.id, runId: v1Run.run.id, name: 'V1 Parcel Baseline' }),
+      });
+      assert.equal(blRes.status, 200);
+      const { baseline } = (await blRes.json()) as { baseline: { id: string } };
+
+      // 2. 1-Click Clone V2 Sandbox Spec with realistic breaking/bound/added changes
+      const cloneRes = await fetch(`${apiUrl}/api/specs/${v1Spec.id}/clone-v2-sandbox`, { method: 'POST' });
+      assert.equal(cloneRes.status, 200);
+      const { spec: v2Spec, changesSummary } = (await cloneRes.json()) as {
+        spec: SpecRecord;
+        changesSummary: string[];
+      };
+      assert.ok(v2Spec.baseUrl.includes(`/api/sandbox/${v2Spec.id}`));
+      assert.ok(changesSummary.length >= 2, `Expected V2 contract changes, got: ${JSON.stringify(changesSummary)}`);
+
+      // 3. Step 1 & 2: Analyze & Lock Forecast
+      const analyzeRes = await fetch(`${apiUrl}/api/maintain/forecast-analysis`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baselineId: baseline.id, targetSpecId: v2Spec.id }),
+      });
+      assert.equal(analyzeRes.status, 200);
+      const analysis = (await analyzeRes.json()) as {
+        impacts: Array<{ testCaseId: string; classification: string }>;
+      };
+      const affectedIds = analysis.impacts.filter((i) => i.classification !== 'UNAFFECTED').map((i) => i.testCaseId);
+      assert.ok(affectedIds.length >= 1, 'Expected at least 1 impacted test from V2 clone');
+
+      const lockRes = await fetch(`${apiUrl}/api/maintain/forecasts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baselineId: baseline.id, targetSpecId: v2Spec.id, selectedTestIds: affectedIds }),
+      });
+      assert.equal(lockRes.status, 201);
+      const { forecast } = (await lockRes.json()) as { forecast: { id: string } };
+
+      // 4. Step 3A (Probe V1 on V2 Sandbox) -> real runtime TP evidence!
+      const probeRes = await fetch(`${apiUrl}/api/maintain/forecasts/${forecast.id}/probe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetBaseUrl: v2Spec.baseUrl }),
+      });
+      assert.equal(probeRes.status, 200);
+      const { comparison: probeComp } = (await probeRes.json()) as {
+        comparison: {
+          accuracy: { truePositives: number };
+          changeMetrics?: { missedChanges: number };
+        };
+      };
+      assert.ok(probeComp.accuracy.truePositives >= 1, `Expected real TP >= 1 on V2 Sandbox probe, got ${JSON.stringify(probeComp.accuracy)}`);
+      assert.equal(probeComp.changeMetrics?.missedChanges, 0);
+
+      // 5. Step 3B (Preview -> Apply -> Run Adapted V2 Suite) -> HEALED_PASS + NEW_ENDPOINT_PASS
+      const prevRes = await fetch(`${apiUrl}/api/maintain/forecasts/${forecast.id}/preview`, { method: 'POST' });
+      assert.equal(prevRes.status, 200);
+      const { preview } = (await prevRes.json()) as { preview: { id: string } };
+
+      const applyRes = await fetch(`${apiUrl}/api/maintain/forecasts/${forecast.id}/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ previewId: preview.id }),
+      });
+      assert.equal(applyRes.status, 200);
+
+      const runAdaptedRes = await fetch(`${apiUrl}/api/maintain/forecasts/${forecast.id}/run`, { method: 'POST' });
+      assert.equal(runAdaptedRes.status, 200);
+      const { comparison: finalComp } = (await runAdaptedRes.json()) as {
+        comparison: { rows: Array<{ outcome: string }> };
+      };
+      assert.ok(finalComp.rows.some((r) => r.outcome === 'HEALED_PASS'), 'Expected HEALED_PASS after V2 self-heal');
+      assert.ok(finalComp.rows.some((r) => r.outcome === 'NEW_ENDPOINT_PASS'), 'Expected NEW_ENDPOINT_PASS for /api/v2/system-status');
+
+      // 6. Step 4 (QA Expert in Vietnamese with evolved V1->V2 SRS context)
+      const advRes = await fetch(`${apiUrl}/api/maintain/forecasts/${forecast.id}/expert-advisory`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lang: 'vi' }),
+      });
+      assert.equal(advRes.status, 200);
+      const { advisory } = (await advRes.json()) as {
+        advisory: { executiveSummary: string; adaptationTips: Array<{ operationId: string }> };
+      };
+      assert.match(advisory.executiveSummary, /Đánh giá Chuyên gia QA/);
+      assert.ok(advisory.adaptationTips.some((t) => t.operationId === 'SRS:REQ-V2-STATUS'));
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      store.close();
+    }
+  });
 });

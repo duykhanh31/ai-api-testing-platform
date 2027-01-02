@@ -23,6 +23,7 @@ import type {
   HttpMethod,
   IstqbCoverageReport,
   PrerequisiteRecipe,
+  QaReviewFinding,
   QaReviewReport,
   TestAssertion,
   TestCase,
@@ -100,6 +101,7 @@ export function TestCaseStudio({
   const [istqbReport, setIstqbReport] = useState<IstqbCoverageReport | null>(null);
   const [seniorReview, setSeniorReview] = useState<QaReviewReport | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const [fixingReview, setFixingReview] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<'FORM' | 'JSON' | 'PLAYWRIGHT'>('FORM');
@@ -299,6 +301,191 @@ export function TestCaseStudio({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setReviewing(false);
+    }
+  };
+
+  const isAutoFixableFinding = (f: QaReviewFinding): boolean =>
+    f.ruleCode === 'AJV-CONTRACT-INVALID' ||
+    f.ruleCode === 'ISTQB-ASSERT-SHALLOW' ||
+    (f.ruleCode === 'ISTQB-DUPLICATE-CASE' && Boolean(f.testStableId)) ||
+    ((f.ruleCode === 'ISTQB-OP-UNCOVERED' || f.ruleCode === 'ISTQB-OBLIGATION-GAP') && Boolean(f.operationId)) ||
+    f.ruleCode === 'SRS-RULE-GAP';
+
+  const jumpToFindingTarget = (f: QaReviewFinding) => {
+    const targetTc = f.testStableId
+      ? testCases.find((t) => t.stableId === f.testStableId)
+      : f.operationId
+        ? testCases.find((t) => t.operationId === f.operationId)
+        : undefined;
+    const targetOpId = targetTc?.operationId || f.operationId;
+    if (targetOpId) {
+      if (opScope !== 'ALL' && opScope !== targetOpId) {
+        setOpScope('ALL');
+      }
+      setExpandedOps((prev) => ({ ...prev, [targetOpId]: true }));
+      setPerOpCatFilter((prev) => ({ ...prev, [targetOpId]: 'ALL' }));
+    }
+    if (targetTc) {
+      setSelectedId(targetTc.id);
+    }
+  };
+
+  const refreshReviewAfterFix = async () => {
+    const rev = await api.runSeniorReview(activeSpec.id, {
+      operationId: opScope === 'ALL' ? undefined : opScope,
+      lang,
+    });
+    setSeniorReview(rev.review);
+  };
+
+  const handleFixSingleFinding = async (f: QaReviewFinding) => {
+    setFixingReview(true);
+    setError(null);
+    setBanner(null);
+    try {
+      if (f.ruleCode === 'AJV-CONTRACT-INVALID' || f.ruleCode === 'ISTQB-ASSERT-SHALLOW') {
+        const res = await api.validateTests(activeSpec.id, true);
+        onTestsChanged(res.testCases);
+        setBanner(
+          lang === 'vi'
+            ? `Đã tự động kiểm định & gắn JSON Schema cho bộ test (${res.summary.validCount}/${res.summary.total} hợp lệ).`
+            : `Auto-fixed Ajv & JSON Schema assertions (${res.summary.validCount}/${res.summary.total} valid).`,
+        );
+      } else if (f.ruleCode === 'ISTQB-DUPLICATE-CASE' && f.testStableId) {
+        const dup = testCases.find((t) => t.stableId === f.testStableId);
+        if (dup) {
+          await api.deleteTest(dup.id);
+          const list = await api.listTests(activeSpec.id);
+          onTestsChanged(list.testCases);
+          setBanner(
+            lang === 'vi'
+              ? `Đã xóa bài test trùng lặp ${f.testStableId}.`
+              : `Deleted duplicate test case ${f.testStableId}.`,
+          );
+        }
+      } else if (
+        (f.ruleCode === 'ISTQB-OP-UNCOVERED' || f.ruleCode === 'ISTQB-OBLIGATION-GAP') &&
+        f.operationId
+      ) {
+        setIncludeExtendedIstqb(true);
+        const res = await api.generateTests(activeSpec.id, {
+          mode: 'SCHEMA_ONLY',
+          operationIds: [f.operationId],
+          includeExtendedIstqb: true,
+          preserveExistingAi: true,
+        });
+        onTestsChanged(res.testCases);
+        if (res.recipes && onRecipesChanged) onRecipesChanged(res.recipes);
+        setBanner(
+          lang === 'vi'
+            ? `Đã sinh bù kịch bản ISTQB mở rộng cho API ${f.operationId}.`
+            : `Generated missing Extended ISTQB cases for ${f.operationId}.`,
+        );
+      } else if (f.ruleCode === 'SRS-RULE-GAP') {
+        const res = await api.generateSrsGapTests(activeSpec.id);
+        onTestsChanged(res.testCases);
+        setBanner(
+          lang === 'vi'
+            ? `Đã sinh bù ${res.addedCount} kịch bản kiểm thử cho khoảng trống SRS.`
+            : `Generated ${res.addedCount} SRS gap test case(s).`,
+        );
+      }
+      await refreshReviewAfterFix();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFixingReview(false);
+    }
+  };
+
+  const handleAutoFixAllFindings = async () => {
+    if (!seniorReview) return;
+    setFixingReview(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const actions: string[] = [];
+      const dupStableIds = Array.from(
+        new Set(
+          seniorReview.findings
+            .filter((f) => f.ruleCode === 'ISTQB-DUPLICATE-CASE' && f.testStableId)
+            .map((f) => f.testStableId!),
+        ),
+      );
+      let deletedCount = 0;
+      for (const sid of dupStableIds) {
+        const dup = testCases.find((t) => t.stableId === sid);
+        if (dup) {
+          await api.deleteTest(dup.id);
+          deletedCount += 1;
+        }
+      }
+      if (deletedCount > 0) {
+        actions.push(lang === 'vi' ? `xóa ${deletedCount} bài trùng` : `deleted ${deletedCount} duplicate(s)`);
+      }
+
+      const missingOps = Array.from(
+        new Set(
+          seniorReview.findings
+            .filter(
+              (f) =>
+                (f.ruleCode === 'ISTQB-OP-UNCOVERED' || f.ruleCode === 'ISTQB-OBLIGATION-GAP') &&
+                f.operationId,
+            )
+            .map((f) => f.operationId!),
+        ),
+      );
+      if (missingOps.length > 0) {
+        setIncludeExtendedIstqb(true);
+        const genRes = await api.generateTests(activeSpec.id, {
+          mode: 'SCHEMA_ONLY',
+          operationIds: missingOps,
+          includeExtendedIstqb: true,
+          preserveExistingAi: true,
+        });
+        if (genRes.recipes && onRecipesChanged) onRecipesChanged(genRes.recipes);
+        actions.push(
+          lang === 'vi'
+            ? `sinh bù ISTQB cho ${missingOps.length} API`
+            : `filled ISTQB gaps for ${missingOps.length} operation(s)`,
+        );
+      }
+
+      if (seniorReview.findings.some((f) => f.ruleCode === 'SRS-RULE-GAP')) {
+        const gapRes = await api.generateSrsGapTests(activeSpec.id);
+        actions.push(
+          lang === 'vi' ? `sinh bù ${gapRes.addedCount} test SRS` : `added ${gapRes.addedCount} SRS gap test(s)`,
+        );
+      }
+
+      const needsValidate = seniorReview.findings.some(
+        (f) => f.ruleCode === 'AJV-CONTRACT-INVALID' || f.ruleCode === 'ISTQB-ASSERT-SHALLOW',
+      );
+      if (needsValidate || missingOps.length > 0) {
+        const valRes = await api.validateTests(activeSpec.id, true);
+        onTestsChanged(valRes.testCases);
+        actions.push(
+          lang === 'vi'
+            ? `kiểm định Ajv (${valRes.summary.validCount}/${valRes.summary.total} hợp lệ)`
+            : `Ajv validated (${valRes.summary.validCount}/${valRes.summary.total})`,
+        );
+      } else {
+        const latest = await api.listTests(activeSpec.id);
+        onTestsChanged(latest.testCases);
+      }
+
+      await refreshReviewAfterFix();
+      if (actions.length > 0) {
+        setBanner(
+          lang === 'vi'
+            ? `Đã tự động khắc phục: ${actions.join(', ')} và chấm lại QA Senior Review.`
+            : `Auto-fixed: ${actions.join(', ')} and re-ran QA Senior Review.`,
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFixingReview(false);
     }
   };
 
@@ -608,26 +795,97 @@ export function TestCaseStudio({
                       : 'Deterministic Rubric'}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setSeniorReview(null)}
-                className="text-[11px] text-slate-600 hover:underline cursor-pointer"
-              >
-                {lang === 'vi' ? 'Đóng' : 'Dismiss'}
-              </button>
+              <div className="flex items-center gap-2">
+                {seniorReview.findings.some(isAutoFixableFinding) && (
+                  <button
+                    type="button"
+                    disabled={fixingReview || reviewing}
+                    onClick={handleAutoFixAllFindings}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded flex items-center gap-1 cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    {fixingReview
+                      ? lang === 'vi'
+                        ? 'Đang tự khắc phục...'
+                        : 'Auto-fixing...'
+                      : lang === 'vi'
+                        ? 'Tự Động Khắc Phục Tất Cả'
+                        : 'Auto-Fix All Actionable'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSeniorReview(null)}
+                  className="text-[11px] text-slate-600 hover:underline cursor-pointer"
+                >
+                  {lang === 'vi' ? 'Đóng' : 'Dismiss'}
+                </button>
+              </div>
             </div>
             <p className="text-slate-800">{seniorReview.summary}</p>
             {seniorReview.findings.length > 0 && (
-              <ul className="space-y-1 max-h-40 overflow-y-auto">
-                {seniorReview.findings.map((f, idx) => (
-                  <li key={idx} className="bg-white border border-amber-200 rounded px-2.5 py-1.5 text-[11px]">
-                    <span className={`font-bold mr-1.5 ${f.severity === 'HIGH' ? 'text-rose-700' : 'text-amber-800'}`}>
-                      [{f.severity} · {f.ruleCode}]
-                    </span>
-                    <span className="text-slate-800">{f.message}</span>
-                    <div className="text-slate-500 mt-0.5">→ {f.suggestion}</div>
-                  </li>
-                ))}
+              <ul className="space-y-1.5 max-h-48 overflow-y-auto">
+                {seniorReview.findings.map((f, idx) => {
+                  const fixLabel =
+                    f.ruleCode === 'AJV-CONTRACT-INVALID' || f.ruleCode === 'ISTQB-ASSERT-SHALLOW'
+                      ? lang === 'vi'
+                        ? 'Tự sửa Ajv & Gắn Schema'
+                        : 'Auto-Fix Ajv & Schema'
+                      : f.ruleCode === 'ISTQB-DUPLICATE-CASE' && f.testStableId
+                        ? lang === 'vi'
+                          ? 'Xóa bài trùng'
+                          : 'Delete Duplicate'
+                        : (f.ruleCode === 'ISTQB-OP-UNCOVERED' || f.ruleCode === 'ISTQB-OBLIGATION-GAP') && f.operationId
+                          ? lang === 'vi'
+                            ? 'Sinh bù ISTQB'
+                            : 'Fill ISTQB Gaps'
+                          : f.ruleCode === 'SRS-RULE-GAP'
+                            ? lang === 'vi'
+                              ? 'Sinh bù Test SRS'
+                              : 'Fill SRS Gap Tests'
+                            : null;
+                  const canJump = Boolean(f.testStableId || f.operationId);
+
+                  return (
+                    <li
+                      key={idx}
+                      className="bg-white border border-amber-200 rounded px-2.5 py-2 text-[11px] flex flex-wrap items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className={`font-bold mr-1.5 ${f.severity === 'HIGH' ? 'text-rose-700' : f.severity === 'LOW' ? 'text-sky-700' : 'text-amber-800'}`}>
+                          [{f.severity} · {f.ruleCode}]
+                        </span>
+                        <span className="text-slate-800">{f.message}</span>
+                        <div className="text-slate-500 mt-0.5">→ {f.suggestion}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {fixLabel && (
+                          <button
+                            type="button"
+                            disabled={fixingReview || reviewing}
+                            onClick={() => handleFixSingleFinding(f)}
+                            className={`px-2 py-1 text-[10px] font-semibold rounded border cursor-pointer disabled:opacity-50 ${
+                              f.ruleCode === 'ISTQB-DUPLICATE-CASE'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                                : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {fixLabel}
+                          </button>
+                        )}
+                        {canJump && (
+                          <button
+                            type="button"
+                            onClick={() => jumpToFindingTarget(f)}
+                            className="px-2 py-1 text-[10px] font-medium bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded cursor-pointer"
+                          >
+                            {lang === 'vi' ? 'Mở bài test' : 'Open Test'}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

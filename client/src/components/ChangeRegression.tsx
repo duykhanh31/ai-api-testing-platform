@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { GitCompare, Lock, Play, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, GitCompare, Lock, Play, RotateCcw, Sparkles } from 'lucide-react';
 import { api, specLabel, type CleanSpec, type ForecastDetail } from '../api';
 import { dict, type Lang } from '../i18n';
 import type {
@@ -13,49 +13,49 @@ import type {
 
 const copy = {
   en: {
-    change: 'Contract changes', history: 'Saved forecasts', newForecast: 'New forecast',
-    baseline: 'Baseline snapshot', target: 'Target specification', choose: 'Choose…',
-    prerequisites: 'Import the target specification and save a baseline in Test Runs.',
-    analyze: 'Analyze changes', find: 'Find an operation, field or test', operation: 'Operation',
+    change: 'Step 1 · Compare V1 Baseline & Updated V2 Spec', history: 'Saved sessions', newForecast: 'New comparison',
+    baseline: '① Reference V1 Baseline (Locked in Test Runs)', target: '② Updated V2 Specification (Target contract)', choose: 'Choose…',
+    prerequisites: 'Complete the 2 prerequisites below to run V1 → V2 regression:',
+    analyze: 'Step 1: Analyze V1 → V2 Contract Changes', find: 'Find an operation, field or test', operation: 'Operation',
     field: 'Field', details: 'Change', direct: 'Direct tests', setup: 'Setup', teardown: 'Teardown',
-    noChanges: 'No matching contract changes.', selection: 'Regression selection', affected: 'Affected tests',
-    all: 'All tests', selected: 'selected', notes: 'Forecast notes', lock: 'Lock forecast',
+    noChanges: 'No matching contract changes.', selection: 'Step 2 · Lock Predicted Impacted Tests', affected: 'Impacted tests only',
+    all: 'All baseline tests', selected: 'selected', notes: 'Session notes (optional)', lock: 'Step 2: Lock Impact Forecast → Proceed to Verification',
     locked: 'Forecast locked', download: 'Download forecast', baselineFile: 'Baseline JSON',
-    execution: 'Live regression', url: 'Target server base URL', probe: 'Run original suite',
-    scope: 'The probe runs every eligible baseline test to check for missed impacts. The adapted run uses the locked selection and tests for new endpoints.',
+    execution: 'Step 3 · Verify V1 on V2 & Self-Heal Suite', url: 'V2 Target Server Base URL', probe: 'Phase 3A: Probe Original V1 Suite on V2',
+    scope: 'Phase 3A runs the original V1 tests against V2 to record ground-truth breakages (TP/FP/FN). Phase 3B automatically adapts affected tests + new V2 endpoints and re-runs them.',
     historical: 'This baseline predates execution-time snapshots. Its saved test definitions may differ from those used in the original run.',
-    preview: 'Preview adaptations', apply: 'Apply preview', applied: 'Adaptation applied',
-    run: 'Run adapted suite', processing: 'Processing…', review: 'Review the requests, assertions and setup used by the proposed suite.',
-    reference: 'Reference', proposed: 'Proposed', ready: 'Ready to run', reviewNeeded: 'Review required',
+    preview: 'Inspect JSON Diff Preview', apply: 'Apply preview', applied: 'Adaptation applied',
+    run: 'Run adapted V2 suite', processing: 'Processing…', review: 'Review the requests, assertions and setup used by the proposed suite.',
+    reference: 'Reference V1', proposed: 'Proposed V2', ready: 'Ready to run', reviewNeeded: 'Review required',
     retained: 'Existing protected test', newTest: 'New test', recipe: 'Setup and teardown recipes',
-    outcome: 'Outcome comparison', originalRun: 'Original suite · Playwright', adaptedRun: 'Adapted suite · Playwright',
+    outcome: 'Step 4 · Outcome Matrix (TP/FP/FN) & Precision / Recall / F1', originalRun: 'Original suite · Playwright', adaptedRun: 'Adapted suite · Playwright',
     baselineRun: 'Baseline · Playwright', compareFilter: 'Filter results', every: 'All results',
     fp: 'False positives', fn: 'False negatives', unknown: 'Unverified', result: 'Assessment',
     evidence: 'Evidence', forecast: 'Forecast', observed: 'Observed', original: 'Probe', adapted: 'Adapted',
     impacted: 'Affected', unaffected: 'No observed impact', percentNote: 'Scores cover verified baseline tests. Unverified rows are excluded.',
   },
   vi: {
-    change: 'Thay đổi hợp đồng', history: 'Dự báo đã lưu', newForecast: 'Dự báo mới',
-    baseline: 'Mốc kết quả', target: 'Đặc tả mới', choose: 'Chọn…',
-    prerequisites: 'Nhập đặc tả mới và lưu mốc kết quả từ mục Kết quả chạy.',
-    analyze: 'Phân tích thay đổi', find: 'Tìm endpoint, trường hoặc mã test', operation: 'Endpoint',
+    change: 'Bước 1 · So sánh Bản gốc V1 & Bản mới V2', history: 'Phiên đối chiếu đã lưu', newForecast: 'Tạo phiên đối chiếu mới',
+    baseline: '① Bản gốc V1 (Lượt chạy chuẩn đã khóa ở Tab 3)', target: '② Bản mới V2 (Spec / SRS sau khi thay đổi)', choose: 'Chọn…',
+    prerequisites: 'Cần đủ 2 điều kiện dưới đây để chạy đối chiếu hồi quy V1 → V2:',
+    analyze: 'Bước 1: Phân tích thay đổi hợp đồng V1 → V2', find: 'Tìm endpoint, trường hoặc mã test', operation: 'Endpoint',
     field: 'Trường', details: 'Thay đổi', direct: 'Test trực tiếp', setup: 'Chuẩn bị', teardown: 'Dọn dẹp',
-    noChanges: 'Không có thay đổi phù hợp.', selection: 'Chọn test hồi quy', affected: 'Test bị ảnh hưởng',
-    all: 'Tất cả test', selected: 'đã chọn', notes: 'Ghi chú dự báo', lock: 'Khóa dự báo',
-    locked: 'Đã khóa dự báo', download: 'Tải dự báo', baselineFile: 'Mốc kết quả JSON',
-    execution: 'Chạy hồi quy', url: 'URL máy chủ API mới', probe: 'Chạy bộ test gốc',
-    scope: 'Lượt kiểm chứng chạy toàn bộ test đủ điều kiện ở mốc tham chiếu để tìm ca bị bỏ sót. Lượt chạy sau cập nhật dùng danh sách đã chốt và test cho endpoint mới.',
+    noChanges: 'Không có thay đổi phù hợp.', selection: 'Bước 2 · Chốt danh sách Test dự đoán bị ảnh hưởng', affected: 'Chỉ chọn ca bị ảnh hưởng',
+    all: 'Chọn toàn bộ test V1', selected: 'đã chọn', notes: 'Ghi chú phiên đối chiếu (tùy chọn)', lock: 'Bước 2: Chốt danh sách dự đoán → Sang bước chạy kiểm chứng',
+    locked: 'Đã chốt dự đoán', download: 'Tải file dự đoán', baselineFile: 'Mốc kết quả V1 JSON',
+    execution: 'Bước 3 · Chạy kiểm chứng thực tế trên V2 & Tự chữa (Self-Heal)', url: 'URL máy chủ API V2 đích', probe: 'Chạy Lượt 1: Bộ test V1 cũ lên V2',
+    scope: 'Lượt 1 chạy bộ test V1 chưa sửa lên Server V2 để đo thực tế ca nào vỡ thật (tính TP/FP/FN). Lượt 2 tự động cập nhật bộ test sang V2 và chạy lại bằng Playwright.',
     historical: 'Mốc cũ được tạo trước khi hệ thống lưu dữ liệu đầu vào tại thời điểm chạy. Nội dung test đã lưu có thể khác lượt chạy gốc.',
-    preview: 'Xem đề xuất cập nhật', apply: 'Áp dụng đề xuất', applied: 'Đã áp dụng đề xuất',
-    run: 'Chạy bộ test đã cập nhật', processing: 'Đang xử lý…',
+    preview: 'Xem chi tiết JSON đề xuất', apply: 'Áp dụng đề xuất', applied: 'Đã áp dụng cập nhật V2',
+    run: 'Chạy bộ test V2 đã cập nhật', processing: 'Đang xử lý…',
     review: 'Kiểm tra request, điều kiện kiểm thử và các bước chuẩn bị trước khi áp dụng.',
-    reference: 'Tham chiếu', proposed: 'Đề xuất', ready: 'Sẵn sàng chạy', reviewNeeded: 'Cần xem lại',
+    reference: 'Bản gốc V1', proposed: 'Đề xuất V2', ready: 'Sẵn sàng chạy', reviewNeeded: 'Cần xem lại',
     retained: 'Test đã được bảo vệ', newTest: 'Test mới', recipe: 'Recipe chuẩn bị và dọn dẹp',
-    outcome: 'Đối chiếu kết quả', originalRun: 'Bộ test gốc · Playwright', adaptedRun: 'Bộ test cập nhật · Playwright',
-    baselineRun: 'Mốc kết quả · Playwright', compareFilter: 'Lọc kết quả', every: 'Tất cả kết quả',
-    fp: 'Dự báo thừa', fn: 'Dự báo bỏ sót', unknown: 'Chưa xác minh', result: 'Nhận định',
-    evidence: 'Bằng chứng', forecast: 'Dự báo', observed: 'Quan sát', original: 'Test gốc', adapted: 'Đã cập nhật',
-    impacted: 'Có ảnh hưởng', unaffected: 'Chưa thấy ảnh hưởng', percentNote: 'Chỉ tính điểm trên các test tham chiếu đã xác minh.',
+    outcome: 'Bước 4 · Ma trận TP/FP/FN & Chỉ số Precision / Recall / F1', originalRun: 'Bộ test V1 gốc · Playwright', adaptedRun: 'Bộ test V2 đã tự chữa · Playwright',
+    baselineRun: 'Mốc V1 · Playwright', compareFilter: 'Lọc kết quả', every: 'Tất cả kết quả',
+    fp: 'Cảnh báo dư', fn: 'Bỏ sót', unknown: 'Chưa xác minh', result: 'Nhận định',
+    evidence: 'Bằng chứng', forecast: 'Dự đoán', observed: 'Thực tế', original: 'Lượt 1 (V1)', adapted: 'Lượt 2 (V2)',
+    impacted: 'Có ảnh hưởng', unaffected: 'Không bị vỡ', percentNote: 'Chỉ tính điểm trên các test tham chiếu đã xác minh.',
   },
 } as const;
 
@@ -86,11 +86,22 @@ function reviewFields(test: TestCase | undefined) {
 interface Props {
   lang: Lang;
   specs: CleanSpec[];
+  activeSpec?: CleanSpec | null;
   baselines: BaselineRecord[];
+  onNavigateTab?: (tab: 'EXPLORER' | 'STUDIO' | 'DASHBOARD' | 'REGRESSION') => void;
+  onSpecImported?: (spec: CleanSpec) => void;
   onTestChanges: () => Promise<void>;
 }
 
-export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Props) {
+export function ChangeRegression({
+  lang,
+  specs,
+  activeSpec,
+  baselines,
+  onNavigateTab,
+  onSpecImported,
+  onTestChanges,
+}: Props) {
   const t = copy[lang];
   const g = dict[lang];
   const [baselineId, setBaselineId] = useState('');
@@ -101,6 +112,7 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
   const [forecasts, setForecasts] = useState<ImpactForecast[]>([]);
   const [detail, setDetail] = useState<ForecastDetail>();
   const [advisory, setAdvisory] = useState<QaExpertImpactAdvisory | null>(null);
+  const [v2CloneBanner, setV2CloneBanner] = useState<string[] | null>(null);
   const [targetUrl, setTargetUrl] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('ALL');
@@ -181,14 +193,143 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
     return true;
   }) ?? [];
 
+  const currentStep = !report ? 1 : !forecast ? 2 : !comparison?.adaptedRunId ? 3 : 4;
+  const candidateV2Specs = specs.filter((spec) => spec.id !== draftBaseline?.specId);
+  const cloneSourceSpecId = draftBaseline?.specId || activeSpec?.id || specs[0]?.id;
+
+  const handleQuickCloneV2 = () => {
+    if (!cloneSourceSpecId) return;
+    void withAction(async () => {
+      const res = await api.cloneV2SandboxSpec(cloneSourceSpecId);
+      onSpecImported?.(res.spec);
+      setTargetId(res.spec.id);
+      setV2CloneBanner(res.changesSummary);
+      clearAnalysis();
+    });
+  };
+
+  const handleOneClickSelfHealAndRun = () => {
+    if (!forecast || !detail) return;
+    void withAction(async () => {
+      let currentPreview = detail.preview;
+      let isApplied = detail.applied;
+      if (!currentPreview) {
+        const prevRes = await api.previewAdaptation(forecast.id);
+        currentPreview = prevRes.preview;
+      }
+      if (!isApplied) {
+        await api.applyAdaptation(forecast.id, currentPreview.id);
+        isApplied = true;
+      }
+      const runRes = await api.runAdaptation(forecast.id);
+      setDetail({ forecast, preview: currentPreview, applied: isApplied, comparison: runRes.comparison });
+      await onTestChanges();
+    });
+  };
+
+  const stepItems =
+    lang === 'vi'
+      ? [
+          { num: 1, title: 'So sánh V1 ↔ V2', desc: 'Chọn mốc V1 & đặc tả V2' },
+          { num: 2, title: 'Chốt dự đoán Impact', desc: 'Xác nhận ca bị ảnh hưởng' },
+          { num: 3, title: 'Kiểm chứng & Tự chữa', desc: 'Chạy V1 cũ rồi tự chữa V2' },
+          { num: 4, title: 'TP/FP/FN & QA Expert', desc: 'Precision, Recall, F1 & Tư vấn' },
+        ]
+      : [
+          { num: 1, title: 'Compare V1 ↔ V2', desc: 'Select V1 baseline & V2 spec' },
+          { num: 2, title: 'Lock Forecast', desc: 'Confirm predicted impact list' },
+          { num: 3, title: 'Probe & Self-Heal', desc: 'Run V1 probe then heal to V2' },
+          { num: 4, title: 'Metrics & QA Expert', desc: 'TP/FP/FN, Precision/Recall/F1' },
+        ];
+
   return (
     <div className="space-y-4" aria-busy={busy}>
+      {/* 4-Step Visual Workflow Stepper */}
+      <section className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <GitCompare className="h-4 w-4 text-blue-600" />
+              {lang === 'vi'
+                ? 'Quy trình Kiểm thử Hồi quy & Tự chữa V1 → V2 (4 Bước)'
+                : 'V1 → V2 Change Impact & Self-Healing Regression Workflow (4 Steps)'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {lang === 'vi'
+                ? 'So sánh hợp đồng giữa bản cũ (V1) và bản mới (V2), kiểm chứng thực tế độ chính xác dự đoán (Precision / Recall / F1) và tự động cập nhật bộ test.'
+                : 'Compare V1 and V2 contracts, empirically measure impact-prediction accuracy (Precision / Recall / F1), and self-heal tests for V2.'}
+            </p>
+          </div>
+          {(forecast || report) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setDetail(undefined);
+                setAdvisory(null);
+                clearAnalysis();
+              }}
+              className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {t.newForecast}
+            </button>
+          )}
+        </div>
+        <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          {stepItems.map((st) => {
+            const done = st.num < currentStep || (st.num === 4 && Boolean(comparison?.adaptedRunId));
+            const active = st.num === currentStep && !done;
+            return (
+              <li
+                key={st.num}
+                className={`rounded-md border px-3 py-2 flex items-start gap-2.5 ${
+                  done
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                    : active
+                      ? 'border-blue-500 bg-blue-50/80 text-blue-950 ring-1 ring-blue-500/30'
+                      : 'border-slate-200 bg-slate-50 text-slate-500'
+                }`}
+              >
+                <span
+                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                    done
+                      ? 'bg-emerald-600 text-white'
+                      : active
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {done ? <CheckCircle2 className="h-3.5 w-3.5" /> : st.num}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">{st.title}</div>
+                  <div className="text-[11px] opacity-80 truncate">{st.desc}</div>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+
       {error && <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">{error}</p>}
       {busy && <p role="status" className="text-sm text-blue-800">{t.processing}</p>}
+      {v2CloneBanner && v2CloneBanner.length > 0 && (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-1">
+          <div className="font-semibold">
+            {lang === 'vi'
+              ? 'Đã tạo nhanh Bản V2 Mẫu chạy sẵn trên Contract Sandbox với các thay đổi sau:'
+              : 'Created instant V2 Sandbox evolution spec with these contract changes:'}
+          </div>
+          <ul className="list-disc list-inside space-y-0.5 font-mono text-[11px]">
+            {v2CloneBanner.map((line, i) => <li key={i}>{line}</li>)}
+          </ul>
+        </div>
+      )}
 
       <section className={card}>
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2 className="flex items-center gap-2 font-semibold"><GitCompare className="h-4 w-4" />{t.change}</h2>
+          <h2 className="flex items-center gap-2 font-semibold text-sm"><GitCompare className="h-4 w-4 text-blue-600" />{t.change}</h2>
           {forecasts.length > 0 && <label className="block min-w-0 text-xs font-medium">
             {t.history}
             <select className={control} disabled={busy} value={forecast?.id ?? ''}
@@ -202,12 +343,82 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
         </div>
         {forecast ? (
           <div className="flex flex-wrap gap-4 text-sm">
-            <span><strong>{t.baseline}</strong> {baseline ? baselineName(baseline) : forecast.baseTitle}</span>
-            <span><strong>{t.target}</strong> {forecast.targetTitle}</span>
+            <span><strong>{t.baseline}:</strong> {baseline ? baselineName(baseline) : forecast.baseTitle}</span>
+            <span><strong>{t.target}:</strong> {forecast.targetTitle}</span>
             {baseline && <a className={link} href={'/api/baselines/' + baseline.id + '/export'}>{t.baselineFile}</a>}
           </div>
         ) : (
           <>
+            {/* Readiness Checklist & 1-Click V2 Sandbox Generator */}
+            {(baselines.length === 0 || candidateV2Specs.length === 0) && (
+              <div className="rounded-md border border-blue-200 bg-blue-50/60 p-3.5 space-y-2 text-xs text-slate-800">
+                <div className="font-semibold text-blue-950">{t.prerequisites}</div>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5">
+                      <span className={baselines.length > 0 ? 'text-emerald-600 font-bold' : 'text-amber-600 font-bold'}>
+                        {baselines.length > 0 ? '✓' : '①'}
+                      </span>
+                      {lang === 'vi'
+                        ? baselines.length > 0
+                          ? `Đã có ${baselines.length} mốc kết quả V1 (Baseline).`
+                          : 'Chưa lưu Mốc kết quả V1 (Baseline) — cần chạy bộ test V1 ở Tab 3 rồi bấm "Lưu mốc kết quả".'
+                        : baselines.length > 0
+                          ? `${baselines.length} V1 baseline snapshot(s) ready.`
+                          : 'No V1 Baseline saved yet — run V1 tests in Tab 3 and click "Lock Baseline".'}
+                    </span>
+                    {baselines.length === 0 && onNavigateTab && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab('DASHBOARD')}
+                        className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-blue-300 text-blue-800 hover:bg-blue-100 rounded inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {lang === 'vi' ? 'Sang Tab 3 Lưu Mốc V1' : 'Go to Tab 3 to Lock V1'}
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5">
+                      <span className={candidateV2Specs.length > 0 ? 'text-emerald-600 font-bold' : 'text-amber-600 font-bold'}>
+                        {candidateV2Specs.length > 0 ? '✓' : '②'}
+                      </span>
+                      {lang === 'vi'
+                        ? candidateV2Specs.length > 0
+                          ? `Đã có ${candidateV2Specs.length} bản đặc tả để chọn làm V2.`
+                          : 'Chưa có Bản mới V2 để so sánh — nhập thêm Spec/SRS V2 ở Tab 1 hoặc bấm tạo nhanh Bản V2 Mẫu.'
+                        : candidateV2Specs.length > 0
+                          ? `${candidateV2Specs.length} candidate V2 spec(s) available.`
+                          : 'No V2 target spec yet — import V2 in Tab 1 or create an instant V2 Sandbox clone.'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {onNavigateTab && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab('EXPLORER')}
+                          className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {lang === 'vi' ? 'Sang Tab 1 nhập V2' : 'Import V2 in Tab 1'}
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                      )}
+                      {cloneSourceSpecId && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleQuickCloneV2}
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          {lang === 'vi' ? 'Tạo nhanh Bản V2 Mẫu (Sandbox)' : 'Create Instant V2 Sandbox'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="grid gap-3 md:grid-cols-2">
               <label className="block min-w-0 space-y-1 text-sm font-medium">{t.baseline}
                 <select className={control} disabled={busy} value={baselineId} onChange={(event) => {
@@ -225,18 +436,30 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
                 <select className={control} disabled={busy} value={targetId}
                   onChange={(event) => { setTargetId(event.target.value); clearAnalysis(); }}>
                   <option value="">{t.choose}</option>
-                  {specs.filter((spec) => spec.id !== draftBaseline?.specId).map((spec) =>
+                  {candidateV2Specs.map((spec) =>
                     <option key={spec.id} value={spec.id}>{specLabel(spec)}</option>)}
                 </select>
               </label>
             </div>
-            {(baselines.length === 0 || specs.length < 2) && <p className="text-sm text-slate-600">{t.prerequisites}</p>}
-            <button type="button" className={primary} disabled={busy || !baselineId || !targetId}
-              onClick={() => void withAction(async () => {
-                const result = await api.analyzeForecast(baselineId, targetId);
-                setAnalysis(result);
-                selectAffected(result);
-              })}>{t.analyze}</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={primary + ' cursor-pointer'} disabled={busy || !baselineId || !targetId}
+                onClick={() => void withAction(async () => {
+                  const result = await api.analyzeForecast(baselineId, targetId);
+                  setAnalysis(result);
+                  selectAffected(result);
+                })}>{t.analyze}</button>
+              {cloneSourceSpecId && baselines.length > 0 && candidateV2Specs.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleQuickCloneV2}
+                  className="px-3 py-2 text-xs font-medium rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {lang === 'vi' ? 'Tạo thêm Bản V2 Mẫu (Sandbox)' : 'Create Demo V2 Sandbox'}
+                </button>
+              )}
+            </div>
           </>
         )}
         {report && <>
@@ -313,29 +536,106 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
       </section>}
 
       {forecast && <section className={card}>
-        <h2 className="font-semibold">{t.execution}</h2>
-        <p className="text-sm text-slate-600">{t.scope}</p>
+        <h2 className="font-semibold text-sm">{t.execution}</h2>
+        <p className="text-xs text-slate-600">{t.scope}</p>
         {!forecast.baselineInputsRecorded && <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-950">{t.historical}</p>}
-        {!comparison && (
-          <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
-            event.preventDefault();
-            void withAction(async () => {
-              const result = await api.probeForecast(forecast.id, targetUrl);
-              setDetail({ forecast, comparison: result.comparison, applied: false });
-            });
-          }}>
-            <label className="grow space-y-1 text-sm font-medium">{t.url}
-              <input type="url" className={control} value={targetUrl} required disabled={busy}
-                onChange={(event) => setTargetUrl(event.target.value)} />
-            </label>
-            <button type="submit" className={primary} disabled={busy}><Play className="h-4 w-4" />{t.probe}</button>
-          </form>
-        )}
-        {comparison && !detail.applied && <button type="button" className={button} disabled={busy}
-          onClick={() => void withAction(async () => {
-            const result = await api.previewAdaptation(forecast.id);
-            setDetail({ ...detail, preview: result.preview });
-          })}>{t.preview}</button>}
+
+        {/* Side-by-Side Phase 3A (Probe V1) & Phase 3B (Self-Heal V2 & Re-Run) */}
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className={`rounded-md border p-3.5 space-y-2.5 ${comparison ? 'border-emerald-200 bg-emerald-50/40' : 'border-blue-200 bg-blue-50/40'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-900">
+                {lang === 'vi' ? 'Lượt 1 · Chạy thử bộ test V1 cũ lên V2 (Probe)' : 'Phase 3A · Probe Original V1 Suite on V2'}
+              </span>
+              {comparison && (
+                <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  {lang === 'vi' ? '✓ Đã hoàn tất' : '✓ Completed'}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-600">
+              {lang === 'vi'
+                ? 'Chạy nguyên bộ test V1 chưa sửa lên Server V2 để biết thực tế bài nào vỡ thật — làm chuẩn tính TP, FP, FN.'
+                : 'Runs unmodified V1 tests against V2 to observe real breakages and compute TP, FP, FN.'}
+            </p>
+            {!comparison ? (
+              <form className="space-y-2" onSubmit={(event) => {
+                event.preventDefault();
+                void withAction(async () => {
+                  const result = await api.probeForecast(forecast.id, targetUrl);
+                  setDetail({ forecast, comparison: result.comparison, applied: false });
+                });
+              }}>
+                <label className="block min-w-0 text-xs font-medium text-slate-700">{t.url}
+                  <input type="url" className={control + ' font-mono text-xs'} value={targetUrl} required disabled={busy}
+                    onChange={(event) => setTargetUrl(event.target.value)} />
+                </label>
+                <button type="submit" className={primary + ' cursor-pointer'} disabled={busy}><Play className="h-4 w-4" />{t.probe}</button>
+              </form>
+            ) : (
+              <div className="text-xs text-emerald-900 font-mono truncate">
+                Target: {comparison.targetBaseUrl}
+              </div>
+            )}
+          </div>
+
+          <div className={`rounded-md border p-3.5 space-y-2.5 ${comparison?.adaptedRunId ? 'border-emerald-200 bg-emerald-50/40' : comparison ? 'border-indigo-200 bg-indigo-50/40' : 'border-slate-200 bg-slate-50 opacity-75'}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-900">
+                {lang === 'vi' ? 'Lượt 2 · Tự chữa (Self-Heal) sang V2 & Chạy lại' : 'Phase 3B · Self-Heal Suite for V2 & Re-Run'}
+              </span>
+              {comparison?.adaptedRunId && (
+                <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  {lang === 'vi' ? '✓ Đã chạy V2' : '✓ V2 Executed'}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-600">
+              {lang === 'vi'
+                ? 'Tự động vá payload / schema V2 cho các ca bị ảnh hưởng, sinh thêm test cho endpoint mới và chạy lại bằng Playwright.'
+                : 'Auto-heals impacted payloads/schemas for V2, generates tests for new endpoints, and re-executes via Playwright.'}
+            </p>
+            {!comparison ? (
+              <div className="text-[11px] text-slate-500 italic">
+                {lang === 'vi'
+                  ? 'Hoàn tất Lượt 1 bên trái trước để mở khóa bước Tự chữa V2.'
+                  : 'Complete Phase 3A on the left first to unlock V2 Self-Healing.'}
+              </div>
+            ) : !comparison.adaptedRunId ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleOneClickSelfHealAndRun}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {lang === 'vi' ? 'Tự Động Cập Nhật V2 & Chạy Lại Ngay' : 'Auto-Heal to V2 & Run Now'}
+                </button>
+                {!detail?.applied && (
+                  <button
+                    type="button"
+                    className={button + ' text-xs cursor-pointer'}
+                    disabled={busy}
+                    onClick={() => void withAction(async () => {
+                      const result = await api.previewAdaptation(forecast.id);
+                      setDetail({ ...detail!, preview: result.preview });
+                    })}
+                  >
+                    {t.preview}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="text-xs text-emerald-900">
+                {lang === 'vi'
+                  ? 'Bộ test đã được tự chữa theo V2 và chạy đối chiếu xong — xem kết quả chi tiết ở Bước 4 bên dưới.'
+                  : 'Suite adapted to V2 and re-executed — inspect full results in Step 4 below.'}
+              </div>
+            )}
+          </div>
+        </div>
+
         {preview && <>
           <p className="text-sm text-slate-600">{t.review}</p>
           <div className="max-h-80 space-y-2 overflow-auto rounded-md border border-slate-200 p-3 text-xs">
@@ -361,20 +661,20 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
                 ({ operationId, steps, teardownSteps }) => ({ operationId, steps, teardownSteps })), null, 2)}</pre>
             </details>
           </div>
-          {!detail.applied ? (
-            <button type="button" className={primary} disabled={busy || preview.plan.validatedCount === 0}
+          {!detail?.applied ? (
+            <button type="button" className={primary + ' cursor-pointer'} disabled={busy || preview.plan.validatedCount === 0}
               onClick={() => void withAction(async () => {
                 await api.applyAdaptation(forecast.id, preview.id);
-                setDetail({ ...detail, applied: true });
+                setDetail({ ...detail!, applied: true });
                 await onTestChanges();
               })}>{t.apply}</button>
           ) : !comparison?.adaptedRunId && (
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <span>{t.applied}</span>
-              <button type="button" className={primary} disabled={busy || preview.plan.validatedCount === 0}
+              <button type="button" className={primary + ' cursor-pointer'} disabled={busy || preview.plan.validatedCount === 0}
                 onClick={() => void withAction(async () => {
                   const result = await api.runAdaptation(forecast.id);
-                  setDetail({ ...detail, comparison: result.comparison });
+                  setDetail({ ...detail!, comparison: result.comparison });
                   await onTestChanges();
                 })}><Play className="h-4 w-4" />{t.run}</button>
             </div>
@@ -487,11 +787,36 @@ export function ChangeRegression({ lang, specs, baselines, onTestChanges }: Prop
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             {(
               [
-                ['TP', 'TP (True Positive)', score.truePositives, 'Forecast Impacted · Probe Impacted'],
-                ['FP', `FP (${t.fp})`, score.falsePositives, 'Forecast Impacted · Probe Passed'],
-                ['FN', `FN (${t.fn})`, score.falseNegatives, 'Forecast Safe · Probe Broken'],
-                ['TN', 'TN (True Negative)', score.trueNegatives, 'Forecast Safe · Probe Passed'],
-                ['UNKNOWN', t.unknown, score.unverified, 'Server 500 / Non-PASS Baseline'],
+                [
+                  'TP',
+                  lang === 'vi' ? 'TP (Bắt đúng lỗi vỡ)' : 'TP (True Positive)',
+                  score.truePositives,
+                  lang === 'vi' ? 'Dự đoán ảnh hưởng · Chạy thật vỡ đúng dự đoán' : 'Forecast Impacted · Probe Impacted',
+                ],
+                [
+                  'FP',
+                  `FP (${t.fp})`,
+                  score.falsePositives,
+                  lang === 'vi' ? 'Dự đoán ảnh hưởng · Chạy thật vẫn PASS an toàn' : 'Forecast Impacted · Probe Passed',
+                ],
+                [
+                  'FN',
+                  `FN (${t.fn})`,
+                  score.falseNegatives,
+                  lang === 'vi' ? 'Dự đoán an toàn · Chạy thật bị vỡ (Bỏ sót)' : 'Forecast Safe · Probe Broken',
+                ],
+                [
+                  'TN',
+                  lang === 'vi' ? 'TN (An toàn đúng)' : 'TN (True Negative)',
+                  score.trueNegatives,
+                  lang === 'vi' ? 'Dự đoán an toàn · Chạy thật vẫn PASS ổn định' : 'Forecast Safe · Probe Passed',
+                ],
+                [
+                  'UNKNOWN',
+                  t.unknown,
+                  score.unverified,
+                  lang === 'vi' ? 'Lỗi Server 500 hoặc chưa đủ điều kiện xác minh' : 'Server 500 / Non-PASS Baseline',
+                ],
               ] as const
             ).map(([code, label, val, desc]) => (
               <button

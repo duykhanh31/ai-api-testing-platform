@@ -312,6 +312,246 @@ export function createApiRouter(store: PlatformStore): Router {
     res.json({ deleted: true });
   });
 
+  // 1-Click V2 Sandbox Evolution Clone for instant V1 -> V2 Regression & QA Expert testing
+  router.post('/specs/:specId/clone-v2-sandbox', (req, res) => {
+    try {
+      const v1 = store.getSpec(req.params.specId);
+      if (!v1) {
+        res.status(404).json({ error: 'Spec not found' });
+        return;
+      }
+
+      const rawBase =
+        v1.rawSpec && typeof v1.rawSpec === 'object' && (v1.rawSpec as Record<string, unknown>).paths
+          ? (JSON.parse(JSON.stringify(v1.rawSpec)) as Record<string, unknown>)
+          : {
+              openapi: '3.1.0',
+              info: { title: v1.title, version: v1.versionLabel || '1.0' },
+              paths: Object.fromEntries(
+                v1.operations.map((op) => [
+                  op.path,
+                  {
+                    [op.method.toLowerCase()]: {
+                      operationId: op.operationId,
+                      summary: op.summary,
+                      responses: { '200': { description: 'OK' } },
+                    },
+                  },
+                ]),
+              ),
+            };
+
+      const pathsObj = (rawBase.paths ?? {}) as Record<string, Record<string, Record<string, unknown>>>;
+      const changesSummary: string[] = [];
+      let modifiedOpIdForSrs: string | undefined;
+
+      // Change 1 (Breaking Required Field -> real runtime TP evidence on V2 Sandbox):
+      const mutatorCandidates: Array<{ pathKey: string; methodKey: string; opDef: Record<string, unknown> }> = [];
+      for (const [pathKey, pathItem] of Object.entries(pathsObj)) {
+        if (!pathItem || typeof pathItem !== 'object') continue;
+        for (const methodKey of ['post', 'put', 'patch']) {
+          const opDef = pathItem[methodKey];
+          if (opDef && typeof opDef === 'object') {
+            mutatorCandidates.push({ pathKey, methodKey, opDef });
+          }
+        }
+      }
+      const primaryMutator =
+        mutatorCandidates.find((c) => !/\/(login|signin|register|signup|cancel|callback)$/i.test(c.pathKey)) ||
+        mutatorCandidates[0];
+
+      if (primaryMutator) {
+        const opDef = primaryMutator.opDef;
+        const reqBody = (opDef.requestBody ?? {
+          required: true,
+          content: { 'application/json': { schema: { type: 'object', properties: {}, required: [] } } },
+        }) as Record<string, unknown>;
+        const content = (reqBody.content ?? {}) as Record<string, Record<string, unknown>>;
+        const jsonMedia = (content['application/json'] ?? { schema: { type: 'object', properties: {}, required: [] } }) as Record<string, unknown>;
+        const schema = (jsonMedia.schema ?? { type: 'object', properties: {}, required: [] }) as Record<string, unknown>;
+        const props = { ...((schema.properties as Record<string, unknown>) ?? {}) };
+        const reqList = Array.isArray(schema.required) ? [...(schema.required as string[])] : [];
+        if (!props.v2TrackingCode) {
+          props.v2TrackingCode = { type: 'string', minLength: 4, maxLength: 40 };
+        }
+        if (!reqList.includes('v2TrackingCode')) {
+          reqList.push('v2TrackingCode');
+        }
+        schema.type = 'object';
+        schema.properties = props;
+        schema.required = reqList;
+        jsonMedia.schema = schema;
+        content['application/json'] = jsonMedia;
+        reqBody.required = true;
+        reqBody.content = content;
+        opDef.requestBody = reqBody;
+        const responses = { ...((opDef.responses as Record<string, unknown>) ?? {}) };
+        if (!responses['422']) responses['422'] = { description: 'Validation Error' };
+        opDef.responses = responses;
+        modifiedOpIdForSrs = String(opDef.operationId || '');
+        changesSummary.push(
+          `[Breaking] ${primaryMutator.methodKey.toUpperCase()} ${primaryMutator.pathKey}: added required field "v2TrackingCode" (4..40 chars)`,
+        );
+      }
+
+      // Change 2 (Tightened Upper Bound -> demonstrates safe False Positive + BVA impact):
+      let tightenedDone = false;
+      for (const [pathKey, pathItem] of Object.entries(pathsObj)) {
+        if (tightenedDone || !pathItem || typeof pathItem !== 'object') continue;
+        for (const methodKey of ['post', 'put', 'patch', 'get']) {
+          if (tightenedDone) break;
+          const opDef = pathItem[methodKey];
+          if (!opDef || typeof opDef !== 'object') continue;
+          const isSamePrimary =
+            primaryMutator && pathKey === primaryMutator.pathKey && methodKey === primaryMutator.methodKey;
+          if (isSamePrimary && mutatorCandidates.length > 1) continue;
+
+          // Check body schema bounds first
+          const rb = opDef.requestBody as { content?: Record<string, { schema?: { properties?: Record<string, Record<string, unknown>> } }> } | undefined;
+          const bProps = rb?.content?.['application/json']?.schema?.properties;
+          if (bProps) {
+            for (const [fName, fSchema] of Object.entries(bProps)) {
+              if (/email|password|v2TrackingCode/i.test(fName)) continue;
+              if (typeof fSchema.maximum === 'number' && fSchema.maximum >= 10) {
+                const oldMax = fSchema.maximum;
+                const nextMax = Math.max(5, Math.floor(oldMax * 0.7));
+                fSchema.maximum = nextMax;
+                changesSummary.push(
+                  `[Constraint] ${methodKey.toUpperCase()} ${pathKey}: tightened "${fName}" maximum ${oldMax} -> ${nextMax}`,
+                );
+                tightenedDone = true;
+                break;
+              }
+              if (typeof fSchema.maxLength === 'number' && fSchema.maxLength >= 30) {
+                const oldMax = fSchema.maxLength;
+                const nextMax = Math.max(15, Math.floor(oldMax * 0.7));
+                fSchema.maxLength = nextMax;
+                changesSummary.push(
+                  `[Constraint] ${methodKey.toUpperCase()} ${pathKey}: tightened "${fName}" maxLength ${oldMax} -> ${nextMax}`,
+                );
+                tightenedDone = true;
+                break;
+              }
+            }
+          }
+          // Otherwise check query parameter bounds
+          if (!tightenedDone && Array.isArray(opDef.parameters)) {
+            for (const p of opDef.parameters as Array<{ name?: string; in?: string; schema?: Record<string, unknown> }>) {
+              if (p.in === 'query' && p.schema && typeof p.schema.maximum === 'number' && p.schema.maximum >= 10) {
+                const oldMax = p.schema.maximum;
+                const nextMax = Math.max(5, Math.floor(oldMax * 0.7));
+                p.schema.maximum = nextMax;
+                changesSummary.push(
+                  `[Constraint] ${methodKey.toUpperCase()} ${pathKey}: tightened query "${p.name}" maximum ${oldMax} -> ${nextMax}`,
+                );
+                tightenedDone = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // Change 3 (Added V2 Endpoint -> demonstrates NEW_ENDPOINT_PASS):
+      if (!pathsObj['/api/v2/system-status']) {
+        pathsObj['/api/v2/system-status'] = {
+          get: {
+            operationId: 'getV2SystemStatus',
+            summary: 'V2 System & Contract Status',
+            tags: ['System V2'],
+            security: [],
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      required: ['status'],
+                      properties: { status: { type: 'string' } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        changesSummary.push('[Added API] GET /api/v2/system-status (getV2SystemStatus)');
+      }
+
+      const v2SpecId = `spec_${crypto.randomUUID().slice(0, 8)}`;
+      const localPort = req.socket.localPort || 3001;
+      const v2BaseUrl = `http://127.0.0.1:${localPort}/api/sandbox/${v2SpecId}`;
+      const baseVer = (v1.versionLabel || '1.0').replace(/-v2$/i, '');
+      const v2Version = `${baseVer}-v2`;
+      const v2Title = `${v1.title.replace(/\s*\(V2\)$/i, '')} (V2)`;
+
+      rawBase.info = {
+        ...((rawBase.info as Record<string, unknown>) ?? {}),
+        title: v2Title,
+        version: v2Version,
+      };
+      rawBase.servers = [{ url: v2BaseUrl }];
+      rawBase.paths = pathsObj;
+
+      const v2Spec = parseOpenApiSpec(rawBase, {
+        id: v2SpecId,
+        baseUrlOverride: v2BaseUrl,
+        versionLabel: v2Version,
+      });
+      const v2Recipes = synthesizePrerequisiteRecipes(v2Spec);
+      store.saveSpec(v2Spec);
+      store.saveRecipes(v2Recipes);
+
+      // Evolve attached V1 SRS into V2 SRS if V1 has an SRS bundle so QA Expert demonstrates SRS V1->V2 impact
+      const v1SrsBundle = store.getSrsBundleForSpec(v1.id);
+      if (v1SrsBundle) {
+        const evolvedReqs = v1SrsBundle.srs.requirements.map((r) => {
+          const matchesModified =
+            modifiedOpIdForSrs &&
+            ((r.manualOperationIds ?? []).includes(modifiedOpIdForSrs) ||
+              (primaryMutator && r.expectedPathPattern?.toLowerCase() === primaryMutator.pathKey.toLowerCase()));
+          return matchesModified
+            ? {
+                ...r,
+                description: `${r.description} [V2 update: requires v2TrackingCode (4..40 chars)]`,
+                businessRules: [...r.businessRules, 'V2: require v2TrackingCode field'],
+              }
+            : r;
+        });
+        evolvedReqs.push({
+          id: `req_${crypto.randomUUID().slice(0, 8)}`,
+          code: 'REQ-V2-STATUS',
+          title: 'V2 System & Contract Status Endpoint',
+          module: 'System V2',
+          description: 'GET /api/v2/system-status returns active service status for V2 readiness checks.',
+          expectedMethod: 'GET',
+          expectedPathPattern: '/api/v2/system-status',
+          expectedStatuses: [200],
+          businessRules: ['Return 200 OK with status field'],
+          priority: 'MEDIUM',
+          manualOperationIds: ['getV2SystemStatus'],
+          extractionSource: 'STRUCTURED',
+        });
+        const v2SrsDoc = {
+          ...v1SrsBundle.srs,
+          id: `srs_${crypto.randomUUID().slice(0, 10)}`,
+          specId: v2Spec.id,
+          title: `${v2Title} (SRS)`,
+          requirements: evolvedReqs,
+          importedAt: new Date().toISOString(),
+        };
+        const v2Rtm = buildSrsToSwaggerRtm(v2SrsDoc, v2Spec, []);
+        store.saveSrsDocument(v2SrsDoc, v2Rtm);
+      }
+
+      const { rawSpec: _omit, ...cleanSpec } = v2Spec;
+      res.json({ spec: cleanSpec, recipes: v2Recipes, changesSummary });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // Prerequisite Recipes & Live Chain Verification Probe
   router.get('/specs/:specId/recipes', (req, res) => {
     const spec = store.getSpec(req.params.specId);

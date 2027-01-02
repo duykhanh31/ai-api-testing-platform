@@ -145,6 +145,12 @@ export const api = {
   listTests: (specId: string) =>
     requestJson<{ testCases: TestCase[] }>(`/api/specs/${specId}/tests`),
 
+  cloneV2SandboxSpec: (specId: string) =>
+    requestJson<{ spec: CleanSpec; recipes: PrerequisiteRecipe[]; changesSummary: string[] }>(
+      `/api/specs/${specId}/clone-v2-sandbox`,
+      { method: 'POST' },
+    ),
+
   generateTests: (
     specId: string,
     payload: {

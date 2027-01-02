@@ -437,7 +437,10 @@ export function App() {
           <ChangeRegression
             lang={lang}
             specs={specs}
+            activeSpec={activeSpec}
             baselines={baselines}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+            onSpecImported={(newSpec) => setSpecs((prev) => [newSpec, ...prev.filter((s) => s.id !== newSpec.id)])}
             onTestChanges={() => activeSpecId ? loadSpecData(activeSpecId) : Promise.resolve()}
           />
         )}
